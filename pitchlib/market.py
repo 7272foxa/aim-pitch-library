@@ -1,0 +1,229 @@
+"""Free market data from Yahoo Finance (via yfinance).
+
+Every function fails soft: it returns None / empty data and an error string instead of
+raising, so the app keeps working when Yahoo is slow, rate-limited or missing a ticker.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import math
+
+import pandas as pd
+
+
+def _yf():
+    import yfinance as yf  # imported lazily so the app starts even if yfinance is slow to import
+    return yf
+
+
+# ---------------------------------------------------------------- company profile
+def lookup(ticker: str) -> tuple[dict | None, str | None]:
+    """Company name, sector, industry etc. for a Yahoo ticker (e.g. AAPL, 7203.T, NESN.SW)."""
+    try:
+        info = _yf().Ticker(ticker).info or {}
+    except Exception as e:  # noqa: BLE001
+        return None, f"Yahoo Finance lookup failed: {e}"
+    name = info.get("longName") or info.get("shortName")
+    if not name:
+        return None, f"Yahoo Finance has no company for '{ticker}'. Check the ticker (non-US names need a suffix, e.g. 7203.T, SAP.DE)."
+    return {
+        "name": name,
+        "sector": info.get("sector") or info.get("sectorDisp"),
+        "industry": info.get("industry") or info.get("industryDisp"),
+        "industry_key": info.get("industryKey"),
+        "country": info.get("country"),
+        "currency": info.get("currency"),
+    }, None
+
+
+# ---------------------------------------------------------------- KPI metrics Yahoo can measure
+def _pct(v):
+    return None if v is None else f"{v * 100:.1f}%"
+
+
+def _num(v):
+    if v is None:
+        return None
+    a = abs(v)
+    if a >= 1e9:
+        return f"{v / 1e9:,.2f}B"
+    if a >= 1e6:
+        return f"{v / 1e6:,.1f}M"
+    return f"{v:,.2f}"
+
+
+def _x(v):
+    return None if v is None else f"{v:,.1f}x"
+
+
+# key: (label, source, info field or callable, formatter)
+METRICS: dict[str, tuple[str, str, object, object]] = {
+    "share_price": ("Share price", "Yahoo Finance quote", "currentPrice", _num),
+    "revenue_ttm": ("Revenue (TTM)", "Yahoo Finance financials", "totalRevenue", _num),
+    "revenue_growth_yoy": ("Revenue growth (YoY, latest quarter)", "Yahoo Finance financials", "revenueGrowth", _pct),
+    "earnings_growth_yoy": ("Earnings growth (YoY, latest quarter)", "Yahoo Finance financials", "earningsGrowth", _pct),
+    "gross_margin": ("Gross margin (TTM)", "Yahoo Finance financials", "grossMargins", _pct),
+    "operating_margin": ("Operating margin", "Yahoo Finance financials", "operatingMargins", _pct),
+    "ebitda_margin": ("EBITDA margin", "Yahoo Finance financials", "ebitdaMargins", _pct),
+    "net_margin": ("Net margin", "Yahoo Finance financials", "profitMargins", _pct),
+    "roe": ("Return on equity", "Yahoo Finance financials", "returnOnEquity", _pct),
+    "eps_ttm": ("EPS (TTM)", "Yahoo Finance financials", "trailingEps", _num),
+    "forward_eps": ("Forward EPS (consensus)", "Yahoo Finance analyst estimates", "forwardEps", _num),
+    "free_cash_flow": ("Free cash flow (TTM)", "Yahoo Finance cash flow", "freeCashflow", _num),
+    "total_debt": ("Total debt", "Yahoo Finance balance sheet", "totalDebt", _num),
+    "debt_to_equity": ("Debt / equity", "Yahoo Finance balance sheet", "debtToEquity", _num),
+    "trailing_pe": ("P/E (trailing)", "Yahoo Finance valuation", "trailingPE", _x),
+    "forward_pe": ("P/E (forward)", "Yahoo Finance valuation", "forwardPE", _x),
+    "ev_to_ebitda": ("EV / EBITDA", "Yahoo Finance valuation", "enterpriseToEbitda", _x),
+    "dividend_yield": ("Dividend yield", "Yahoo Finance quote", "dividendYield", lambda v: None if v is None else f"{v:.2f}%"),
+    "analyst_target": ("Analyst mean price target", "Yahoo Finance analyst estimates", "targetMeanPrice", _num),
+    "short_interest": ("Short interest (% of float)", "Yahoo Finance quote", "shortPercentOfFloat", _pct),
+    "quarterly_revenue": ("Quarterly revenue (latest vs. year ago)", "Yahoo Finance quarterly income statement", "q:Total Revenue", _num),
+    "quarterly_capex": ("Quarterly capex (latest vs. year ago)", "Yahoo Finance quarterly cash flow", "c:Capital Expenditure", _num),
+    "quarterly_inventory": ("Inventory (latest vs. year ago)", "Yahoo Finance quarterly balance sheet", "b:Inventory", _num),
+}
+METRIC_CHOICES = ["none"] + list(METRICS)
+
+
+def metric_label(key: str | None) -> str:
+    if not key or key == "none":
+        return "Not on Yahoo (news / filings)"
+    return METRICS.get(key, (key,))[0]
+
+
+def _clean(v):
+    try:
+        if v is None or (isinstance(v, float) and math.isnan(v)):
+            return None
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def measure(ticker: str, key: str, info: dict | None = None, tk=None) -> tuple[str | None, str | None]:
+    """Return (display value, error). A KPI is 'measurable on Yahoo' if this returns a value."""
+    if key not in METRICS:
+        return None, f"Unknown metric {key}"
+    label, _src, field, fmt = METRICS[key]
+    try:
+        tk = tk or _yf().Ticker(ticker)
+        if isinstance(field, str) and field[:2] in {"q:", "c:", "b:"}:
+            frame = {"q:": "quarterly_income_stmt", "c:": "quarterly_cashflow", "b:": "quarterly_balance_sheet"}[field[:2]]
+            df = getattr(tk, frame)
+            row = field[2:]
+            if df is None or df.empty or row not in df.index:
+                return None, f"Yahoo has no '{row}' line for {ticker}"
+            s = df.loc[row].dropna()
+            if s.empty:
+                return None, f"Yahoo has no '{row}' values for {ticker}"
+            latest = _clean(s.iloc[0])
+            prior = _clean(s.iloc[4]) if len(s) > 4 else None
+            txt = f"{fmt(latest)} ({s.index[0]:%b %Y})"
+            if prior:
+                txt += f", {((latest / prior) - 1) * 100:+.1f}% YoY"
+            return txt, None
+        info = info if info is not None else (tk.info or {})
+        v = _clean(info.get(field))
+        if v is None:
+            return None, f"Yahoo has no value for {label} on {ticker}"
+        return fmt(v), None
+    except Exception as e:  # noqa: BLE001
+        return None, f"Yahoo request failed: {e}"
+
+
+def info(ticker: str) -> tuple[dict, str | None]:
+    try:
+        return _yf().Ticker(ticker).info or {}, None
+    except Exception as e:  # noqa: BLE001
+        return {}, f"Yahoo Finance request failed: {e}"
+
+
+# ---------------------------------------------------------------- performance since pitch date
+def performance(ticker: str, benchmark: str, since: str) -> tuple[dict | None, pd.DataFrame | None, str | None]:
+    """Total return (adjusted close) of ticker and benchmark from the pitch date to today."""
+    try:
+        start = pd.Timestamp(since)
+    except Exception:  # noqa: BLE001
+        return None, None, f"Bad pitch date '{since}'"
+    try:
+        raw = _yf().download([ticker, benchmark], start=(start - pd.Timedelta(days=7)).date(),
+                             progress=False, auto_adjust=True)
+        close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]]
+    except Exception as e:  # noqa: BLE001
+        return None, None, f"Price download failed: {e}"
+    close = close.dropna(how="all").ffill()
+    if close.empty or ticker not in close or benchmark not in close:
+        return None, None, f"No prices for {ticker} or {benchmark} since {since}"
+    after = close[close.index >= start]
+    if after.empty:
+        return None, None, "Pitch date is after the latest price"
+    base = after.iloc[0]
+    last = close.iloc[-1]
+    stock_ret = last[ticker] / base[ticker] - 1
+    bench_ret = last[benchmark] / base[benchmark] - 1
+    indexed = (after / base * 100).rename(columns={ticker: ticker, benchmark: f"{benchmark} (benchmark)"})
+    return {
+        "start_date": after.index[0].date().isoformat(),
+        "start_price": float(base[ticker]),
+        "last_date": close.index[-1].date().isoformat(),
+        "last_price": float(last[ticker]),
+        "stock_return": float(stock_ret),
+        "bench_return": float(bench_ret),
+        "excess_return": float(stock_ret - bench_ret),
+    }, indexed, None
+
+
+# ---------------------------------------------------------------- recent results
+RESULT_LINES = ["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "Diluted EPS"]
+
+
+def recent_results(ticker: str) -> tuple[pd.DataFrame | None, str | None]:
+    try:
+        df = _yf().Ticker(ticker).quarterly_income_stmt
+    except Exception as e:  # noqa: BLE001
+        return None, f"Yahoo request failed: {e}"
+    if df is None or df.empty:
+        return None, "Yahoo has no quarterly results for this ticker"
+    lines = [l for l in RESULT_LINES if l in df.index]
+    out = df.loc[lines].iloc[:, :5]
+    out.columns = [c.strftime("%b %Y") if hasattr(c, "strftime") else str(c) for c in out.columns]
+    return out.apply(lambda col: col.map(lambda v: _num(_clean(v)) or "")), None
+
+
+def news(ticker: str, n: int = 8) -> list[dict]:
+    try:
+        raw = _yf().Ticker(ticker).news or []
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for item in raw[:n]:
+        c = item.get("content", item)
+        url = (c.get("canonicalUrl") or {}).get("url") if isinstance(c.get("canonicalUrl"), dict) else c.get("link")
+        out.append({
+            "title": c.get("title"),
+            "publisher": (c.get("provider") or {}).get("displayName") if isinstance(c.get("provider"), dict) else c.get("publisher"),
+            "date": (c.get("pubDate") or "")[:10] or (
+                dt.datetime.fromtimestamp(c["providerPublishTime"]).date().isoformat() if c.get("providerPublishTime") else ""),
+            "url": url,
+        })
+    return [o for o in out if o["title"]]
+
+
+# ---------------------------------------------------------------- peers
+def industry_peers(industry_key: str | None, exclude: str, n: int = 10) -> tuple[list[dict], str | None]:
+    if not industry_key:
+        return [], "No Yahoo industry for this stock"
+    try:
+        top = _yf().Industry(industry_key).top_companies
+    except Exception as e:  # noqa: BLE001
+        return [], f"Yahoo industry lookup failed: {e}"
+    if top is None or top.empty:
+        return [], "Yahoo returned no companies for this industry"
+    out = []
+    for sym, row in top.iterrows():
+        if str(sym).upper() == exclude.upper():
+            continue
+        out.append({"ticker": str(sym).upper(), "name": row.get("name")})
+        if len(out) >= n:
+            break
+    return out, None

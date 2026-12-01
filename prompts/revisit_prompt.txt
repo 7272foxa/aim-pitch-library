@@ -1,0 +1,92 @@
+You are helping load a PM REVISIT into the AIM Pitch Library, a search tool for a student-run investment fund.
+A revisit is the portfolio management team's later review of a stock the fund already pitched. I have attached the
+revisit materials (a document and sometimes a presentation). If the original pitch is attached too, use it only to
+judge what changed; take every driver, risk, quote and number from the REVISIT files.
+
+YOUR JOB: read every attached file and reply with ONE JSON object in ONE code block, in exactly the format below.
+No text before or after the code block. If your tool can create files, ALSO offer it as a downloadable file named
+TICKER_YYYY-MM-DD_revisit_aim.json (use the ticker and the revisit date).
+
+RULES
+1. Use only what the attached files say. Do not add drivers, risks, numbers or catalysts from outside knowledge.
+   The only exceptions are "company", "sector" and "industry", which you may fill from general knowledge.
+2. Every driver, risk and catalyst cites the file name it came from ("source_file", exactly as the file is named)
+   and where in that file ("location"), written like "PAGE 4", "SLIDE 7", "SHEET Comps" or "SECTION Valuation".
+3. "quote" is one short passage (one sentence or less) copied WORD FOR WORD from the files. The library checks it
+   against the original documents, so do not paraphrase it.
+4. Give the growth drivers and risk factors the revisit discusses now (up to 5 of each, most important first),
+   including any new ones and any that changed since the pitch.
+5. For each driver and risk give 2 to 3 KPIs that would show whether it is playing out. Every KPI must be measurable
+   from a FREE source a student can open: Yahoo Finance, the company's filings or earnings releases (SEC EDGAR or its
+   investor-relations site), free government or industry statistics (e.g. FRED, BLS, EIA), or the news.
+   Never name FactSet, Bloomberg, LSEG/Refinitiv, Capital IQ or any other paid source. Name the specific free source
+   in "data_source" (e.g. "10-Q segment revenue table", "Yahoo Finance"). Vague ideas like "brand strength" are not KPIs
+   unless tied to a number the company or a free source reports.
+6. "good_direction" is "up", "down" or "stable": which way is good for the thesis.
+7. "yahoo_metric": if Yahoo Finance measures the KPI directly, use one of these keys, otherwise "none":
+   share_price, revenue_ttm, revenue_growth_yoy, earnings_growth_yoy, gross_margin, operating_margin, ebitda_margin,
+   net_margin, roe, eps_ttm, forward_eps, free_cash_flow, total_debt, debt_to_equity, trailing_pe, forward_pe,
+   ev_to_ebitda, dividend_yield, analyst_target, short_interest, quarterly_revenue, quarterly_capex, quarterly_inventory
+8. "ticker" uses Yahoo Finance format: US tickers as is (AAPL); other markets with Yahoo's suffix (7203.T, SAP.DE, VOD.L).
+9. "pitch_date" is the date of the REVISIT, as YYYY-MM-DD, or null if the files do not say.
+   "thesis_status" is one of "intact", "weakened", "broken" or "changed": the PM team's view of the original thesis.
+10. "price_target" is the per-share target as a plain number (48.5, not "$48.50"), with its currency in
+    "price_target_currency" (USD, EUR, JPY ...). "price_at_pitch" is the share price the pitch used, or null.
+11. "recommendation" is the PM team's updated call (Hold, Add, Trim, Sell ...). "price_target" is the updated target,
+    or null if the revisit gives none.
+12. "exec_summary" is 3 to 5 plain sentences: what changed since the original pitch and whether the thesis still holds.
+13. "comps" lists peer companies only if the revisit has a comps table. Otherwise [].
+14. "files_read" lists every attached file you were able to read. "files_not_read" lists any you could not open
+    (for example a spreadsheet your tool could not read). Use null for anything the files do not state. Do not invent.
+15. Output valid JSON: straight double quotes, no comments, no trailing commas.
+
+FORMAT (replace the example values; keep every key, keep "format" and "kind" exactly as shown)
+
+```json
+{
+  "format": "aim-pitch-v1",
+  "kind": "revisit",
+  "thesis_status": "intact",
+  "ticker": "ZBRA",
+  "company": "Zebra Technologies Corp.",
+  "sector": "Technology",
+  "industry": "Communication Equipment",
+  "pitch_date": "2025-02-10",
+  "analysts": ["First Last", "First Last"],
+  "recommendation": "Hold",
+  "price_target": 48.5,
+  "price_target_currency": "USD",
+  "price_at_pitch": 34.2,
+  "exec_summary": "What changed since the pitch and whether the thesis still holds.",
+  "catalysts": [
+    {"text": "Q3 earnings on Nov 2 should show ...", "source_file": "ZBRA_revisit.docx", "location": "PAGE 3"}
+  ],
+  "drivers": [
+    {
+      "title": "Short name of the growth driver",
+      "detail": "One to three sentences on why it matters.",
+      "quote": "Exact words copied from the file.",
+      "source_file": "ZBRA_revisit.docx",
+      "location": "PAGE 4",
+      "kpis": [
+        {"name": "Segment revenue growth", "description": "What the number shows", "data_source": "10-Q segment table", "good_direction": "up", "yahoo_metric": "none"}
+      ]
+    }
+  ],
+  "risks": [
+    {
+      "title": "Short name of the risk",
+      "detail": "One to three sentences.",
+      "quote": "Exact words copied from the file.",
+      "source_file": "ZBRA_revisit_slides.pptx",
+      "location": "SLIDE 12",
+      "kpis": [
+        {"name": "Gross margin", "description": "Pricing pressure shows up here first", "data_source": "Yahoo Finance", "good_direction": "stable", "yahoo_metric": "gross_margin"}
+      ]
+    }
+  ],
+  "comps": [],
+  "files_read": ["ZBRA_revisit.docx", "ZBRA_revisit_slides.pptx"],
+  "files_not_read": []
+}
+```

@@ -1,0 +1,21 @@
+name: Daily backup and keep-awake
+
+on:
+  schedule:
+    - cron: "17 11 * * *"   # every day at 11:17 UTC (5:17 AM Central)
+  workflow_dispatch: {}      # lets you run it by hand from the Actions tab
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Back up the library and keep Supabase active
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python scripts/daily_job.py

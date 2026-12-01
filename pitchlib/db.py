@@ -1,0 +1,408 @@
+"""SQLite storage for stocks, pitches, documents, drivers/risks, KPIs and comps."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import cloud
+
+DATA_DIR = Path(os.environ.get("PITCHLIB_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
+DB_PATH = DATA_DIR / "pitchlib.db"
+FILES_DIR = DATA_DIR / "files"
+
+DEFAULT_PORTFOLIOS = [("International", "ACWX"), ("Small Cap", "IWM")]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS portfolios (
+    name TEXT PRIMARY KEY,
+    benchmark TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stocks (
+    ticker TEXT PRIMARY KEY,
+    name TEXT,
+    sector TEXT,
+    industry TEXT,
+    industry_key TEXT,
+    country TEXT,
+    currency TEXT,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS pitches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT NOT NULL REFERENCES stocks(ticker),
+    kind TEXT NOT NULL DEFAULT 'pitch',          -- 'pitch' or 'revisit'
+    portfolio TEXT,
+    pitch_date TEXT,                             -- YYYY-MM-DD
+    analysts TEXT,                               -- comma separated
+    recommendation TEXT,
+    price_target REAL,
+    price_target_currency TEXT,
+    price_at_pitch REAL,
+    added TEXT,                                  -- vote outcome: 'Yes' (added to portfolio) or 'No'
+    exec_summary TEXT,
+    catalysts TEXT,                              -- JSON list of {text, source_file, location}
+    extraction_status TEXT DEFAULT 'pending',    -- pending | done | failed | skipped
+    extraction_error TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pitch_id INTEGER NOT NULL REFERENCES pitches(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    path TEXT NOT NULL,
+    doc_role TEXT,                               -- write-up | model | deck | revisit | other
+    text TEXT,
+    readable INTEGER DEFAULT 1,
+    note TEXT
+);
+CREATE TABLE IF NOT EXISTS items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pitch_id INTEGER NOT NULL REFERENCES pitches(id) ON DELETE CASCADE,
+    ticker TEXT NOT NULL,
+    type TEXT NOT NULL,                          -- driver | risk
+    title TEXT,
+    detail TEXT,
+    quote TEXT,
+    source_file TEXT,
+    location TEXT,
+    quote_verified INTEGER                       -- 1 if the quote was found word-for-word in the source text
+);
+CREATE TABLE IF NOT EXISTS kpis (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    ticker TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT,
+    data_source TEXT,
+    good_direction TEXT,                         -- up | down | stable
+    yahoo_metric TEXT,                           -- key in market.METRICS or 'none'
+    check_note TEXT,
+    created_by TEXT DEFAULT 'ai'
+);
+CREATE TABLE IF NOT EXISTS comps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pitch_id INTEGER NOT NULL REFERENCES pitches(id) ON DELETE CASCADE,
+    ticker TEXT NOT NULL,
+    peer_ticker TEXT,
+    peer_name TEXT
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT DEFAULT CURRENT_TIMESTAMP,
+    who TEXT,
+    action TEXT,
+    ticker TEXT,
+    detail TEXT
+);
+CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_of TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    created_by TEXT,
+    path TEXT,                                   -- PDF location (local path or sb://reports/...)
+    pack_json TEXT,                              -- the news pack the summary was written from
+    summary_json TEXT,
+    emailed_to TEXT
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+    pitch_id UNINDEXED, ticker, name, sector, industry, summary, items, doctext,
+    tokenize = 'porter unicode61'
+);
+"""
+
+
+_init_lock = threading.Lock()
+_ready = False
+_state = threading.local()   # per-thread (= per Streamlit session run) deferral of uploads
+
+
+@contextmanager
+def deferred_push():
+    """Upload the database once at the end of a block (e.g. one page run or a bulk import), not after every write."""
+    depth = getattr(_state, "depth", 0)
+    _state.depth = depth + 1
+    try:
+        yield
+    finally:
+        _state.depth = depth
+        if depth == 0 and getattr(_state, "dirty", False):
+            _state.dirty = False
+            if cloud.enabled():
+                cloud.push_db(DB_PATH)
+
+
+def init() -> None:
+    """Create the data folder and tables. With Supabase set up, first download the saved library (once per run)."""
+    global _ready
+    with _init_lock:
+        if _ready:
+            return
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        FILES_DIR.mkdir(parents=True, exist_ok=True)
+        if cloud.enabled():
+            cloud.pull_db(DB_PATH)  # raises if Supabase can't be read, so an empty library never overwrites the real one
+        _ready = True
+    with connect() as c:
+        c.executescript(SCHEMA)
+        for name, bench in DEFAULT_PORTFOLIOS:
+            c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark) VALUES (?, ?)", (name, bench))
+
+
+@contextmanager
+def connect():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+        changed = conn.total_changes > 0
+    finally:
+        conn.close()
+    if changed and cloud.enabled():
+        if getattr(_state, "depth", 0):
+            _state.dirty = True
+        else:
+            cloud.push_db(DB_PATH)
+
+
+def rows(sql: str, params=()) -> list[dict]:
+    with connect() as c:
+        return [dict(r) for r in c.execute(sql, params).fetchall()]
+
+
+def one(sql: str, params=()) -> dict | None:
+    r = rows(sql, params)
+    return r[0] if r else None
+
+
+def execute(sql: str, params=()) -> int:
+    with connect() as c:
+        cur = c.execute(sql, params)
+        return cur.lastrowid
+
+
+# ---------- portfolios ----------
+def portfolios() -> dict[str, str]:
+    return {r["name"]: r["benchmark"] for r in rows("SELECT * FROM portfolios ORDER BY name")}
+
+
+def add_portfolio(name: str, benchmark: str) -> None:
+    execute("INSERT OR REPLACE INTO portfolios(name, benchmark) VALUES (?, ?)", (name.strip(), benchmark.strip().upper()))
+
+
+# ---------- stocks ----------
+def upsert_stock(ticker: str, name=None, sector=None, industry=None, industry_key=None, country=None, currency=None) -> None:
+    ticker = ticker.strip().upper()
+    existing = one("SELECT * FROM stocks WHERE ticker=?", (ticker,))
+    if existing:
+        execute(
+            """UPDATE stocks SET name=COALESCE(?, name), sector=COALESCE(?, sector), industry=COALESCE(?, industry),
+               industry_key=COALESCE(?, industry_key), country=COALESCE(?, country), currency=COALESCE(?, currency),
+               updated_at=CURRENT_TIMESTAMP WHERE ticker=?""",
+            (name, sector, industry, industry_key, country, currency, ticker),
+        )
+    else:
+        execute(
+            "INSERT INTO stocks(ticker, name, sector, industry, industry_key, country, currency) VALUES (?,?,?,?,?,?,?)",
+            (ticker, name, sector, industry, industry_key, country, currency),
+        )
+
+
+def stock(ticker: str) -> dict | None:
+    return one("SELECT * FROM stocks WHERE ticker=?", (ticker.upper(),))
+
+
+def all_stocks() -> list[dict]:
+    return rows(
+        """SELECT s.*, COUNT(p.id) AS n_pitches, MAX(p.pitch_date) AS last_date,
+                  GROUP_CONCAT(DISTINCT p.portfolio) AS portfolios
+           FROM stocks s LEFT JOIN pitches p ON p.ticker = s.ticker
+           GROUP BY s.ticker ORDER BY s.ticker"""
+    )
+
+
+# ---------- pitches ----------
+def create_pitch(ticker: str, kind: str, portfolio: str, pitch_date: str | None, added: str | None) -> int:
+    return execute(
+        "INSERT INTO pitches(ticker, kind, portfolio, pitch_date, added) VALUES (?,?,?,?,?)",
+        (ticker.upper(), kind, portfolio, pitch_date, added),
+    )
+
+
+def pitch(pitch_id: int) -> dict | None:
+    p = one("SELECT * FROM pitches WHERE id=?", (pitch_id,))
+    if p:
+        p["catalysts"] = json.loads(p["catalysts"]) if p["catalysts"] else []
+    return p
+
+
+def pitches_for(ticker: str, kind: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM pitches WHERE ticker=?"
+    params: list = [ticker.upper()]
+    if kind:
+        sql += " AND kind=?"
+        params.append(kind)
+    sql += " ORDER BY COALESCE(pitch_date, created_at) DESC"
+    out = rows(sql, params)
+    for p in out:
+        p["catalysts"] = json.loads(p["catalysts"]) if p["catalysts"] else []
+    return out
+
+
+def update_pitch(pitch_id: int, **fields) -> None:
+    if not fields:
+        return
+    if "catalysts" in fields and not isinstance(fields["catalysts"], str):
+        fields["catalysts"] = json.dumps(fields["catalysts"])
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE pitches SET {cols} WHERE id=?", (*fields.values(), pitch_id))
+
+
+def delete_pitch(pitch_id: int) -> None:
+    for d in documents(pitch_id):
+        delete_file(d["path"])
+    with connect() as c:
+        c.execute("DELETE FROM search_index WHERE pitch_id=?", (pitch_id,))
+        c.execute("DELETE FROM kpis WHERE item_id IN (SELECT id FROM items WHERE pitch_id=?)", (pitch_id,))
+        c.execute("DELETE FROM items WHERE pitch_id=?", (pitch_id,))
+        c.execute("DELETE FROM comps WHERE pitch_id=?", (pitch_id,))
+        c.execute("DELETE FROM documents WHERE pitch_id=?", (pitch_id,))
+        c.execute("DELETE FROM pitches WHERE id=?", (pitch_id,))
+
+
+# ---------- stored files (local folder, or the Supabase bucket when set up) ----------
+def save_file(ticker: str, pitch_id, name: str, data: bytes) -> str:
+    """Store a file and return the path to keep in the database."""
+    if cloud.enabled():
+        key = cloud.file_key(ticker, pitch_id, name)
+        cloud.put(key, data, "application/pdf" if name.lower().endswith(".pdf") else "application/octet-stream")
+        return cloud.to_path(key)
+    folder = FILES_DIR / ticker / str(pitch_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(data)
+    return str(path)
+
+
+def read_file(path: str) -> bytes | None:
+    if cloud.is_cloud_path(path):
+        return cloud.get(cloud.key_of(path))
+    p = Path(path)
+    return p.read_bytes() if p.exists() else None
+
+
+def delete_file(path: str) -> None:
+    try:
+        if cloud.is_cloud_path(path):
+            cloud.delete([cloud.key_of(path)])
+        else:
+            Path(path).unlink(missing_ok=True)
+    except (OSError, cloud.CloudError):
+        pass
+
+
+# ---------- audit ----------
+def log(who: str | None, action: str, ticker: str | None = None, detail: str = "") -> None:
+    execute("INSERT INTO audit(who, action, ticker, detail) VALUES (?,?,?,?)", (who or "unknown", action, ticker, detail))
+
+
+# ---------- documents ----------
+def add_document(pitch_id: int, filename: str, path: str, doc_role: str, text: str, readable: bool, note: str = "") -> int:
+    return execute(
+        "INSERT INTO documents(pitch_id, filename, path, doc_role, text, readable, note) VALUES (?,?,?,?,?,?,?)",
+        (pitch_id, filename, path, doc_role, text, int(readable), note),
+    )
+
+
+def documents(pitch_id: int) -> list[dict]:
+    return rows("SELECT * FROM documents WHERE pitch_id=? ORDER BY id", (pitch_id,))
+
+
+# ---------- items, KPIs, comps ----------
+def replace_extraction(pitch_id: int, ticker: str, items: list[dict], comps: list[dict]) -> None:
+    """items: [{type, title, detail, quote, source_file, location, kpis:[...]}]"""
+    with connect() as c:
+        c.execute("DELETE FROM kpis WHERE item_id IN (SELECT id FROM items WHERE pitch_id=?)", (pitch_id,))
+        c.execute("DELETE FROM items WHERE pitch_id=?", (pitch_id,))
+        c.execute("DELETE FROM comps WHERE pitch_id=?", (pitch_id,))
+        for it in items:
+            cur = c.execute(
+                "INSERT INTO items(pitch_id, ticker, type, title, detail, quote, source_file, location, quote_verified) VALUES (?,?,?,?,?,?,?,?,?)",
+                (pitch_id, ticker, it["type"], it.get("title"), it.get("detail"), it.get("quote"), it.get("source_file"),
+                 it.get("location"), it.get("quote_verified")),
+            )
+            for k in it.get("kpis", []):
+                c.execute(
+                    """INSERT INTO kpis(item_id, ticker, name, description, data_source, good_direction, yahoo_metric, check_note, created_by)
+                       VALUES (?,?,?,?,?,?,?,?, 'ai')""",
+                    (cur.lastrowid, ticker, k.get("name"), k.get("description"), k.get("data_source"),
+                     k.get("good_direction"), k.get("yahoo_metric") or "none", k.get("check_note")),
+                )
+        for cp in comps:
+            c.execute(
+                "INSERT INTO comps(pitch_id, ticker, peer_ticker, peer_name) VALUES (?,?,?,?)",
+                (pitch_id, ticker, (cp.get("ticker") or "").upper() or None, cp.get("name")),
+            )
+
+
+def items_for(pitch_id: int) -> list[dict]:
+    its = rows("SELECT * FROM items WHERE pitch_id=? ORDER BY type, id", (pitch_id,))
+    for it in its:
+        it["kpis"] = rows("SELECT * FROM kpis WHERE item_id=? ORDER BY id", (it["id"],))
+    return its
+
+
+def add_kpi(item_id: int, ticker: str, name, description, data_source, good_direction, yahoo_metric, check_note) -> int:
+    return execute(
+        """INSERT INTO kpis(item_id, ticker, name, description, data_source, good_direction, yahoo_metric, check_note, created_by)
+           VALUES (?,?,?,?,?,?,?,?, 'user')""",
+        (item_id, ticker, name, description, data_source, good_direction, yahoo_metric, check_note),
+    )
+
+
+def update_kpi(kpi_id: int, **fields) -> None:
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE kpis SET {cols}, created_by='user' WHERE id=?", (*fields.values(), kpi_id))
+
+
+def delete_kpi(kpi_id: int) -> None:
+    execute("DELETE FROM kpis WHERE id=?", (kpi_id,))
+
+
+def comps_for(ticker: str) -> list[dict]:
+    return rows("SELECT DISTINCT peer_ticker, peer_name FROM comps WHERE ticker=?", (ticker.upper(),))
+
+
+# ---------- search index ----------
+def reindex(pitch_id: int) -> None:
+    p = pitch(pitch_id)
+    if not p:
+        return
+    s = stock(p["ticker"]) or {}
+    its = items_for(pitch_id)
+    items_text = "\n".join(
+        f"{i['type']}: {i['title'] or ''}. {i['detail'] or ''} {i['quote'] or ''} "
+        + " ".join(k["name"] or "" for k in i["kpis"])
+        for i in its
+    )
+    summary = " ".join(filter(None, [
+        p.get("exec_summary"), p.get("recommendation"), p.get("analysts"),
+        " ".join(c.get("text", "") for c in p["catalysts"]),
+    ]))
+    doctext = "\n".join(d["text"] or "" for d in documents(pitch_id))
+    with connect() as c:
+        c.execute("DELETE FROM search_index WHERE pitch_id=?", (pitch_id,))
+        c.execute(
+            "INSERT INTO search_index(pitch_id, ticker, name, sector, industry, summary, items, doctext) VALUES (?,?,?,?,?,?,?,?)",
+            (pitch_id, p["ticker"], s.get("name") or "", s.get("sector") or "", s.get("industry") or "", summary, items_text, doctext),
+        )
+
+
+def reindex_ticker(ticker: str) -> None:
+    for p in pitches_for(ticker):
+        reindex(p["id"])

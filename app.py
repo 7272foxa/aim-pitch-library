@@ -1,0 +1,1050 @@
+"""AIM Pitch Library: upload pitches, search them, and track each stock's thesis.
+
+Run with:  streamlit run app.py
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+# Load optional settings (e.g. PITCHLIB_DATA_DIR) from a .env file next to this script, if present.
+_env = Path(__file__).with_name(".env")
+if _env.exists():
+    for line in _env.read_text().splitlines():
+        if "=" in line and not line.strip().startswith("#"):
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+# On Streamlit Community Cloud, settings come from the app's Secrets instead of .env.
+try:
+    for _k, _v in dict(st.secrets).items():
+        if isinstance(_v, str):
+            os.environ.setdefault(_k, _v)
+except Exception:  # noqa: BLE001 - having no secrets file locally is normal
+    pass
+
+from pitchlib import aifile, cloud, db, extract, ingest, market, report, search  # noqa: E402
+
+st.set_page_config(page_title="AIM Pitch Library", page_icon="📈", layout="wide")
+try:
+    db.init()
+except cloud.CloudError as _e:
+    st.error(f"The library could not be loaded from Supabase, so the app stopped to protect it. {_e}")
+    st.stop()
+
+
+# ------------------------------------------------------------------ who is using it (viewer vs editor)
+def _signed_in_email() -> str:
+    """The viewer's email when the hosting platform provides one (Streamlit Cloud private apps)."""
+    try:
+        u = st.user
+        return (u.get("email") or "") if hasattr(u, "get") else (getattr(u, "email", "") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+EDITOR_CODE = os.environ.get("EDITOR_CODE", "").strip()
+if "editor" not in st.session_state:
+    # With no editor code configured (running on a laptop), everyone can edit.
+    st.session_state.editor = None if EDITOR_CODE else (_signed_in_email() or "local user")
+
+
+def is_editor() -> bool:
+    return bool(st.session_state.editor)
+
+
+def who() -> str:
+    return st.session_state.editor or _signed_in_email() or "viewer"
+
+
+EDIT_PAGES = ["Upload a pitch", "Bulk upload", "Settings"]
+ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "Weekly report", "AI prompts", "Library",
+             "Activity", "Settings"]
+PAGES = [p_ for p_ in ALL_PAGES if is_editor() or p_ not in EDIT_PAGES]
+
+
+# ------------------------------------------------------------------ cached market data
+@st.cache_data(ttl=3600, show_spinner=False)
+def c_lookup(t):
+    return market.lookup(t)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def c_info(t):
+    return market.info(t)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def c_perf(t, b, since):
+    return market.performance(t, b, since)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def c_results(t):
+    return market.recent_results(t)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def c_news(t):
+    return market.news(t)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def c_measure(t, key):
+    return market.measure(t, key)
+
+
+@st.cache_data(ttl=3600, show_spinner="Fetching the file…", max_entries=50)
+def c_file(path):
+    return db.read_file(path)
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def c_peers(industry_key, t):
+    return market.industry_peers(industry_key, t)
+
+
+# ------------------------------------------------------------------ navigation helpers
+if "page" not in st.session_state:
+    qp = st.query_params
+    st.session_state.page = "Stock page" if qp.get("ticker") else "Search"
+if st.session_state.page not in PAGES:
+    st.session_state.page = "Search"
+    st.session_state.ticker = (qp.get("ticker") or "").upper()
+if "nav" not in st.session_state:
+    st.session_state.nav = st.session_state.page
+
+
+def go_stock(ticker: str):
+    st.session_state.page = "Stock page"
+    st.session_state.ticker = ticker.upper()
+    st.session_state.nav = "Stock page"
+
+
+def open_button(ticker: str, key: str, label: str | None = None):
+    st.button(label or f"Open {ticker}", key=key, on_click=go_stock, args=(ticker,))
+
+
+def fmt_pct(x):
+    return "n/a" if x is None else f"{x * 100:+.1f}%"
+
+
+def fmt_price(v, cur=None):
+    if v is None:
+        return "n/a"
+    return f"{v:,.2f} {cur or ''}".strip()
+
+
+with st.sidebar:
+    st.title("📈 AIM Pitch Library")
+    st.radio("Go to", PAGES, key="nav",
+             on_change=lambda: st.session_state.update(page=st.session_state.nav))
+    st.divider()
+    st.caption("No API key needed: the AI reading is done in each student's own chatbot with the "
+               "library's prompt (see **AI prompts**).")
+    if EDITOR_CODE:
+        if is_editor():
+            st.success(f"Editing as **{st.session_state.editor}**")
+            if st.button("Stop editing"):
+                st.session_state.editor = None
+                st.rerun()
+        else:
+            with st.form("editor_login"):
+                st.caption("Viewing only. Editors (upload, edit KPIs, reports) enter the club's editor code.")
+                nm = st.text_input("Your name", value=_signed_in_email())
+                code = st.text_input("Editor code", type="password")
+                if st.form_submit_button("Start editing"):
+                    if code.strip() == EDITOR_CODE and nm.strip():
+                        st.session_state.editor = nm.strip()
+                        db.log(nm.strip(), "signed in as editor")
+                        st.rerun()
+                    else:
+                        st.error("Enter your name and the right code.")
+    if cloud.enabled():
+        st.caption("Saved permanently to the club's Supabase storage, with a daily backup.")
+    elif os.environ.get("PITCHLIB_DEMO") == "1":
+        st.info("Demo site: uploads are wiped whenever the app restarts or sleeps. Keep your originals.")
+    else:
+        st.caption(f"Data folder: `{db.DATA_DIR}`")
+
+page = st.session_state.page
+
+
+# ================================================================== AI pitch file helpers
+def prompt_box(kind: str, key: str):
+    """The copy-paste prompt, with the steps a student follows."""
+    label = "revisit" if kind == "revisit" else "pitch"
+    st.markdown(
+        f"1. Open your own AI chatbot (ChatGPT, Claude, Gemini, Copilot…) in a **new chat**.\n"
+        f"2. Attach the {label} files (write-up, model, deck) and paste the prompt below (use the copy icon).\n"
+        f"3. Save the reply: download the `.json` file if the chatbot offers one, or copy the code block.\n"
+        f"4. Upload that file or paste the reply here. The library checks it and tells you exactly what to fix.")
+    st.code(aifile.prompt_text(kind), language="text")
+    st.download_button(f"Download the {label} prompt (.txt)", aifile.prompt_text(kind).encode(),
+                       file_name=f"AIM_{label}_prompt.txt", key=f"dlp_{key}")
+
+
+def ai_input(key: str) -> tuple[str, str]:
+    """Upload-or-paste widget. Returns (text, filename)."""
+    up = st.file_uploader("AI pitch file (.json or .txt)", type=["json", "txt"], key=f"aif_{key}")
+    pasted = st.text_area("…or paste the chatbot's whole reply", key=f"aip_{key}", height=140,
+                          placeholder='{ "format": "aim-pitch-v1", ... }')
+    if up is not None:
+        return aifile.decode(up.getvalue()), up.name
+    return pasted, "pasted.json"
+
+
+def show_result(errors: list[str], warns: list[str]):
+    if errors:
+        st.error("**Not imported. Fix these and try again** (you can paste these lines back into your chatbot):\n\n"
+                 + "\n".join(f"- {e}" for e in errors))
+    for w in warns:
+        st.warning(w)
+
+
+def ai_import_box(p, expanded=False):
+    if not is_editor():
+        return
+    label = "revisit" if p["kind"] == "revisit" else "pitch"
+    with st.expander(("🔁 Replace" if p["extraction_status"] == "done" else "📥 Import") + " the AI pitch file", expanded=expanded):
+        if st.toggle(f"Show the {label} prompt", key=f"pt_{p['id']}"):
+            prompt_box(p["kind"], f"pd{p['id']}")
+        text, fname = ai_input(f"pd{p['id']}")
+        if st.button("Check and import", key=f"aib_{p['id']}", type="primary", disabled=not text.strip()):
+            errors, warns = ingest.import_ai_file(p["id"], text, fname)
+            show_result(errors, warns)
+            if not errors:
+                db.log(who(), "imported AI pitch file", p["ticker"], f"{p['kind']} {p['pitch_date'] or ''}")
+                st.success("Imported. Drivers, risks, KPIs, catalysts and comps are updated.")
+                st.button("Refresh the page", key=f"aiok_{p['id']}")
+
+
+# ================================================================== SEARCH
+def page_search():
+    st.header("Search pitches")
+    st.caption("Search by company name or ticker, industry, sector, or any keyword or theme "
+               "(e.g. *pricing power*, *\"AI buildout\"*). Quote a phrase to match it exactly.")
+    q = st.text_input("Search", placeholder="e.g. NVDA, semiconductors, Healthcare, pricing power",
+                      label_visibility="collapsed")
+    sectors = sorted({s["sector"] for s in db.all_stocks() if s.get("sector")})
+    c1, c2, c3 = st.columns(3)
+    pf = c1.selectbox("Portfolio", ["All"] + list(db.portfolios()))
+    sec = c2.selectbox("Sector", ["All"] + sectors)
+    kind = c3.selectbox("Type", ["All", "pitch", "revisit"])
+    res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind)
+    if not db.all_stocks():
+        st.info("The library is empty. Start with **Upload a pitch** or **Bulk upload** in the sidebar.")
+        return
+    st.write(f"**{len(res)}** matching pitch{'es' if len(res) != 1 else ''}" + (" (most relevant first)" if q else ""))
+    for i, r in enumerate(res):
+        with st.container(border=True):
+            a, b = st.columns([5, 1])
+            kind_lbl = "Revisit" if r["kind"] == "revisit" else "Pitch"
+            a.markdown(f"**{r['ticker']} · {r['name'] or ''}**  \n"
+                       f"{kind_lbl} · {r['pitch_date'] or 'date unknown'} · {r['portfolio'] or ''} · "
+                       f"{r['sector'] or ''} / {r['industry'] or ''}")
+            bits = []
+            if r["recommendation"]:
+                bits.append(f"Rec: **{r['recommendation']}**")
+            if r["price_target"] is not None:
+                bits.append(f"PT: **{fmt_price(r['price_target'], r['price_target_currency'])}**")
+            if r["added"]:
+                bits.append(f"Added: **{r['added']}**")
+            if r["analysts"]:
+                bits.append(f"Analysts: {r['analysts']}")
+            if bits:
+                a.markdown(" · ".join(bits))
+            if r.get("snippet"):
+                a.caption("…" + r["snippet"].replace("\n", " ") + "…")
+            elif r["exec_summary"]:
+                a.caption(r["exec_summary"][:300] + ("…" if len(r["exec_summary"]) > 300 else ""))
+            with b:
+                open_button(r["ticker"], key=f"s_open_{i}", label="Open stock")
+
+
+# ================================================================== STOCK PAGE
+def kpi_editor(it, s):
+    """KPI table for one driver/risk plus edit/add forms with the measurability check."""
+    t = s["ticker"]
+    rows = []
+    for k in it["kpis"]:
+        val = ""
+        if k["yahoo_metric"] and k["yahoo_metric"] != "none":
+            v, err = c_measure(t, k["yahoo_metric"])
+            val = v or f"({err})"
+        rows.append({"KPI": k["name"], "Good if": {"up": "↑ up", "down": "↓ down", "stable": "→ stable"}.get(k["good_direction"], k["good_direction"]),
+                     "Current value (Yahoo)": val or "track in filings / news", "Source": k["data_source"],
+                     "What it shows": k["description"], "By": k["created_by"]})
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    if not is_editor():
+        return
+    with st.expander("Edit or add KPIs"):
+        st.caption("A KPI is saved only after a check confirms it can be measured from a free source: "
+                   "a live Yahoo Finance value if you map it to a Yahoo metric, otherwise a named free source "
+                   "(filings, earnings releases, news).")
+        options = market.METRIC_CHOICES
+        for k in it["kpis"]:
+            with st.form(f"kpi_{k['id']}"):
+                c1, c2 = st.columns(2)
+                name = c1.text_input("KPI", k["name"])
+                src = c2.text_input("Data source", k["data_source"] or "")
+                desc = st.text_input("What it shows", k["description"] or "")
+                c3, c4 = st.columns(2)
+                dirn = c3.selectbox("Good direction", ["up", "down", "stable"],
+                                    index=["up", "down", "stable"].index(k["good_direction"]) if k["good_direction"] in ("up", "down", "stable") else 0)
+                ym = c4.selectbox("Yahoo metric", options, format_func=market.metric_label,
+                                  index=options.index(k["yahoo_metric"]) if k["yahoo_metric"] in options else 0)
+                c5, c6 = st.columns(2)
+                save = c5.form_submit_button("Check and save")
+                delete = c6.form_submit_button("Delete KPI")
+            if save:
+                with st.spinner("Checking the KPI can be measured…"):
+                    ok, note = extract.check_kpi(t, s["name"] or t, name, desc, src, ym)
+                if ok:
+                    db.update_kpi(k["id"], name=name, description=desc, data_source=src, good_direction=dirn,
+                                  yahoo_metric=ym, check_note=note)
+                    db.log(who(), "edited KPI", t, f"{k['name']} -> {name}")
+                    db.reindex(it["pitch_id"])
+                    st.success(note)
+                    st.rerun()
+                else:
+                    st.error(note)
+            if delete:
+                db.delete_kpi(k["id"])
+                db.log(who(), "deleted KPI", t, k["name"] or "")
+                st.rerun()
+        st.markdown("**Add a KPI**")
+        with st.form(f"kpi_new_{it['id']}", clear_on_submit=False):
+            c1, c2 = st.columns(2)
+            name = c1.text_input("KPI", key=f"nk_{it['id']}")
+            src = c2.text_input("Data source", key=f"ns_{it['id']}")
+            desc = st.text_input("What it shows", key=f"nd_{it['id']}")
+            c3, c4 = st.columns(2)
+            dirn = c3.selectbox("Good direction", ["up", "down", "stable"], key=f"ndir_{it['id']}")
+            ym = c4.selectbox("Yahoo metric", options, format_func=market.metric_label, key=f"nym_{it['id']}")
+            add = st.form_submit_button("Check and add")
+        if add:
+            with st.spinner("Checking the KPI can be measured…"):
+                ok, note = extract.check_kpi(t, s["name"] or t, name, desc, src, ym)
+            if ok:
+                db.add_kpi(it["id"], t, name, desc, src, dirn, ym, note)
+                db.log(who(), "added KPI", t, name)
+                db.reindex(it["pitch_id"])
+                st.success(note)
+                st.rerun()
+            else:
+                st.error(note)
+
+
+def show_items(p, s):
+    items = db.items_for(p["id"])
+    if not items:
+        if p["extraction_status"] == "failed":
+            st.error(f"Import failed: {p['extraction_error']}")
+        else:
+            st.info("No drivers or risks yet. Import the AI pitch file from the **Pitch details** tab.")
+        return
+    for typ, title in (("driver", "Growth drivers"), ("risk", "Risk factors")):
+        st.subheader(title)
+        for it in [i for i in items if i["type"] == typ]:
+            with st.container(border=True):
+                st.markdown(f"**{it['title']}**")
+                st.write(it["detail"])
+                cite = f"{it['source_file']}, {it['location']}"
+                if it["quote"]:
+                    badge = "✅ quote found in source" if it["quote_verified"] else "⚠️ quote not found word-for-word; check the source"
+                    st.caption(f"“{it['quote']}” ({cite}) · {badge}")
+                else:
+                    st.caption(cite)
+                kpi_editor(it, s)
+
+
+def pitch_details(p, s):
+    c = st.columns(4)
+    c[0].metric("Pitch date", p["pitch_date"] or "unknown")
+    c[1].metric("Recommendation", p["recommendation"] or "n/a")
+    c[2].metric("Price target", fmt_price(p["price_target"], p["price_target_currency"]))
+    c[3].metric("Added to portfolio" if p["kind"] == "pitch" else "Kept after revisit", p["added"] or "n/a")
+    st.markdown(f"**Analysts:** {p['analysts'] or 'n/a'}  \n**Portfolio:** {p['portfolio'] or 'n/a'}  \n"
+                f"**Sector / industry:** {s['sector'] or 'n/a'} / {s['industry'] or 'n/a'}  \n"
+                f"**Price at pitch (per pitch):** {fmt_price(p['price_at_pitch'], p['price_target_currency'])}")
+    st.markdown("**Executive summary of the thesis**")
+    st.write(p["exec_summary"] or "_No AI pitch file imported yet._")
+    if p["catalysts"]:
+        st.markdown("**Catalysts**")
+        for cat in p["catalysts"]:
+            st.markdown(f"- {cat['text']}  \n  <small>{cat.get('source_file', '')}, {cat.get('location', '')}</small>",
+                        unsafe_allow_html=True)
+    status = "imported" if p["extraction_status"] == "done" else "not imported yet"
+    st.caption(f"AI pitch file: {status}" + (f". {p['extraction_error']}" if p["extraction_error"] else ""))
+    ai_import_box(p, expanded=p["extraction_status"] != "done")
+    if not is_editor():
+        return
+    with st.expander("Correct the pitch details by hand"):
+        with st.form(f"edit_{p['id']}"):
+            a, b = st.columns(2)
+            date = a.text_input("Pitch date (YYYY-MM-DD)", p["pitch_date"] or "")
+            rec = b.text_input("Recommendation", p["recommendation"] or "")
+            a, b, c_ = st.columns(3)
+            pt = a.text_input("Price target", "" if p["price_target"] is None else str(p["price_target"]))
+            ccy = b.text_input("Currency", p["price_target_currency"] or "")
+            added = c_.selectbox("Added", ["Yes", "No", ""], index=["Yes", "No", ""].index(p["added"] or ""))
+            pf = st.selectbox("Portfolio", list(db.portfolios()),
+                              index=list(db.portfolios()).index(p["portfolio"]) if p["portfolio"] in db.portfolios() else 0)
+            an = st.text_input("Analysts (comma separated)", p["analysts"] or "")
+            summ = st.text_area("Executive summary", p["exec_summary"] or "", height=150)
+            if st.form_submit_button("Save"):
+                try:
+                    ptv = float(pt.replace(",", "")) if pt.strip() else None
+                    if date.strip():
+                        dt.date.fromisoformat(date.strip())
+                except ValueError:
+                    st.error("Price target must be a number and the date must be YYYY-MM-DD.")
+                else:
+                    db.update_pitch(p["id"], pitch_date=date.strip() or None, recommendation=rec or None, price_target=ptv,
+                                    price_target_currency=ccy or None, added=added or None, portfolio=pf,
+                                    analysts=an or None, exec_summary=summ or None)
+                    db.log(who(), "edited pitch details", p["ticker"], f"{p['kind']} {date.strip()}")
+                    db.reindex(p["id"])
+                    st.rerun()
+    with st.expander("Delete this pitch"):
+        st.warning("This removes the pitch, its files and its extracted drivers, risks and KPIs.")
+        if st.button("Delete permanently", key=f"del_{p['id']}"):
+            db.delete_pitch(p["id"])
+            db.log(who(), "deleted " + p["kind"], p["ticker"], p["pitch_date"] or "")
+            st.rerun()
+
+
+def add_files_box(p):
+    """Go back and add new material to an existing pitch or revisit."""
+    if not is_editor():
+        return
+    with st.expander("➕ Add files to this " + ("revisit" if p["kind"] == "revisit" else "pitch")):
+        ups = st.file_uploader("Files or a .zip", type=["pdf", "docx", "xlsx", "xlsm", "pptx", "zip"],
+                               accept_multiple_files=True, key=f"add_{p['id']}")
+        if st.button("Add files", key=f"addbtn_{p['id']}", disabled=not ups):
+            files = ingest.expand_uploads([(f.name, f.getvalue()) for f in ups])
+            for w in ingest.add_files(p["id"], files):
+                st.warning(w)
+            db.log(who(), "added files", p["ticker"], ", ".join(n for n, _ in files))
+            st.success(f"Added {len(files)} file(s).")
+            st.rerun()
+
+
+def doc_list(p):
+    docs = db.documents(p["id"])
+    add_files_box(p)
+    if not docs:
+        st.caption("No files.")
+    for d in docs:
+        a, b = st.columns([4, 1])
+        a.markdown(f"📄 **{d['filename']}** · {d['doc_role']}" + ("" if d["readable"] else f"  \n⚠️ {d['note']}"))
+        if cloud.is_cloud_path(d["path"]):
+            # Fetch from storage only when asked, so opening a stock page stays fast.
+            if st.session_state.get(f"get_{d['id']}"):
+                data = c_file(d["path"])
+                if data is None:
+                    b.caption("file missing")
+                else:
+                    b.download_button("Save file", data, file_name=d["filename"], key=f"dl_{d['id']}")
+            else:
+                b.button("Download", key=f"getb_{d['id']}", on_click=lambda k=f"get_{d['id']}": st.session_state.update({k: True}))
+        else:
+            data = db.read_file(d["path"])
+            if data is not None:
+                b.download_button("Download", data, file_name=d["filename"], key=f"dl_{d['id']}")
+            else:
+                b.caption("file missing")
+
+
+def episode(s, pitch_rows):
+    t = s["ticker"]
+    info, ierr = c_info(t)
+    if ierr:
+        st.warning(ierr)
+    original = [p for p in pitch_rows if p["kind"] == "pitch"]
+    anchor = original[0] if original else (pitch_rows[0] if pitch_rows else None)
+    st.subheader("Performance since the pitch")
+    pfs = db.portfolios()
+    if anchor and anchor["pitch_date"]:
+        bench = pfs.get(anchor["portfolio"] or "", "ACWX")
+        perf, chart, perr = c_perf(t, bench, anchor["pitch_date"])
+        if perr:
+            st.warning(perr)
+        else:
+            c = st.columns(5)
+            c[0].metric("Price at pitch date", fmt_price(perf["start_price"]), help=f"Close on {perf['start_date']}")
+            c[1].metric("Latest price", fmt_price(perf["last_price"]), help=f"Close on {perf['last_date']}")
+            c[2].metric(f"{t} return", fmt_pct(perf["stock_return"]))
+            c[3].metric(f"{bench} return", fmt_pct(perf["bench_return"]))
+            c[4].metric(f"vs. {bench}", fmt_pct(perf["excess_return"]))
+            if anchor["price_target"]:
+                upside = anchor["price_target"] / perf["last_price"] - 1
+                st.caption(f"Pitch price target {fmt_price(anchor['price_target'], anchor['price_target_currency'])}: "
+                           f"{fmt_pct(upside)} from the latest price (assumes the target is in the trading currency).")
+            st.line_chart(chart, y_label="Indexed to 100 at pitch date")
+            st.caption("Total return using Yahoo adjusted closes, from the first trading day on or after the pitch date "
+                       f"({anchor['pitch_date']}). Benchmark: {bench} for the {anchor['portfolio']} portfolio.")
+    else:
+        st.info("Add a pitch date (Pitch details tab) to see return since the pitch.")
+
+    st.subheader("Key numbers now")
+    if info:
+        keys = ["share_price", "revenue_growth_yoy", "gross_margin", "operating_margin", "trailing_pe", "forward_pe", "ev_to_ebitda", "analyst_target"]
+        cols = st.columns(4)
+        for i, k in enumerate(keys):
+            v, _ = market.measure(t, k, info=info)
+            cols[i % 4].metric(market.metric_label(k), v or "n/a")
+
+    st.subheader("Recent results (quarterly)")
+    res, rerr = c_results(t)
+    if rerr:
+        st.caption(rerr)
+    else:
+        st.dataframe(res, width="stretch")
+
+    st.subheader("Thesis KPIs")
+    kpis = db.rows("SELECT k.*, i.type, i.title AS item_title FROM kpis k JOIN items i ON i.id=k.item_id "
+                   "WHERE k.ticker=? ORDER BY i.type, i.id", (t,))
+    if kpis:
+        out = []
+        for k in kpis:
+            v = ""
+            if k["yahoo_metric"] and k["yahoo_metric"] != "none":
+                v, err = c_measure(t, k["yahoo_metric"])
+                v = v or f"({err})"
+            out.append({"For": f"{'Driver' if k['type'] == 'driver' else 'Risk'}: {k['item_title']}", "KPI": k["name"],
+                        "Good if": k["good_direction"], "Current (Yahoo)": v or "filings / news", "Source": k["data_source"]})
+        st.dataframe(pd.DataFrame(out), hide_index=True, width="stretch")
+    else:
+        st.caption("No KPIs yet (they come from the AI pitch file).")
+
+    st.subheader("Recent news")
+    items = c_news(t)
+    if not items:
+        st.caption("No news from Yahoo Finance.")
+    for n in items:
+        st.markdown(f"- [{n['title']}]({n['url']}) · {n['publisher'] or ''} {n['date']}")
+
+
+def peers_section(s):
+    t = s["ticker"]
+    in_lib = {x["ticker"] for x in db.all_stocks()}
+    comps = [c for c in db.comps_for(t) if (c["peer_ticker"] or c["peer_name"])]
+    st.subheader("From the pitch model's comps table")
+    if not comps:
+        st.caption("No comps table found in the pitch (or no AI pitch file imported yet).")
+    for i, c in enumerate(comps):
+        a, b = st.columns([4, 1])
+        pt = c["peer_ticker"] or ""
+        a.write(f"**{pt}** {c['peer_name'] or ''}" + ("  · 📚 pitched before" if pt in in_lib else ""))
+        if pt in in_lib:
+            with b:
+                open_button(pt, key=f"pc_{i}")
+    st.subheader(f"Same industry on Yahoo Finance ({s['industry'] or 'unknown'})")
+    peers, perr = c_peers(s.get("industry_key"), t)
+    if perr:
+        st.caption(perr)
+    comp_tickers = {c["peer_ticker"] for c in comps}
+    for i, p in enumerate([p for p in peers if p["ticker"] not in comp_tickers]):
+        a, b = st.columns([4, 1])
+        a.write(f"**{p['ticker']}** {p['name'] or ''}" + ("  · 📚 pitched before" if p["ticker"] in in_lib else ""))
+        if p["ticker"] in in_lib:
+            with b:
+                open_button(p["ticker"], key=f"py_{i}")
+    pitched_same = [x for x in db.all_stocks() if x["industry"] and x["industry"] == s["industry"] and x["ticker"] != t]
+    if pitched_same:
+        st.subheader("Other pitched names in this industry")
+        for i, x in enumerate(pitched_same):
+            a, b = st.columns([4, 1])
+            a.write(f"**{x['ticker']}** {x['name'] or ''}")
+            with b:
+                open_button(x["ticker"], key=f"pl_{i}")
+
+
+def page_stock():
+    stocks = db.all_stocks()
+    if not stocks:
+        st.info("No stocks yet. Upload a pitch first.")
+        return
+    tickers = [x["ticker"] for x in stocks]
+    cur = st.session_state.get("ticker") or tickers[0]
+    if cur not in tickers:
+        st.warning(f"{cur} is not in the library yet.")
+        cur = tickers[0]
+    t = st.selectbox("Stock", tickers, index=tickers.index(cur),
+                     format_func=lambda x: f"{x} · {next((s['name'] for s in stocks if s['ticker'] == x), '') or ''}")
+    st.session_state.ticker = t
+    st.query_params["ticker"] = t
+    s = db.stock(t)
+    all_p = db.pitches_for(t)
+    originals = [p for p in all_p if p["kind"] == "pitch"]
+    revisits = [p for p in all_p if p["kind"] == "revisit"]
+
+    st.header(f"{s['name'] or t} ({t})")
+    st.caption(" · ".join(filter(None, [s["sector"], s["industry"], s["country"], s["currency"]])))
+
+    tabs = st.tabs(["Episode (now)", "Pitch details", "Drivers, risks & KPIs", "Original documents",
+                    f"Revisits ({len(revisits)})", "Peers"])
+    with tabs[0]:
+        episode(s, all_p)
+
+    p = None
+    if originals:
+        if len(originals) > 1:
+            pick = st.session_state.get(f"pick_{t}", 0)
+        else:
+            pick = 0
+        p = originals[min(pick, len(originals) - 1)]
+    with tabs[1]:
+        if not originals:
+            st.info("Only revisits on file for this stock. Upload the original pitch to see its details.")
+        else:
+            if len(originals) > 1:
+                st.selectbox("This stock was pitched more than once. Show:", range(len(originals)), key=f"pick_{t}",
+                             format_func=lambda i: f"{originals[i]['pitch_date'] or 'date unknown'} · {originals[i]['portfolio']}")
+            pitch_details(p, s)
+    with tabs[2]:
+        if p:
+            show_items(p, s)
+        else:
+            st.caption("No original pitch.")
+    with tabs[3]:
+        for op in originals:
+            st.markdown(f"**Pitch of {op['pitch_date'] or 'unknown date'}**")
+            doc_list(op)
+    with tabs[4]:
+        if not revisits:
+            st.caption("No revisits yet. Add one from **Upload a pitch**, choosing *Revisit*.")
+        for r in revisits:
+            with st.container(border=True):
+                st.markdown(f"**Revisit · {r['pitch_date'] or 'date unknown'}** · Rec: {r['recommendation'] or 'n/a'} · "
+                            f"PT: {fmt_price(r['price_target'], r['price_target_currency'])} · Kept: {r['added'] or 'n/a'}")
+                st.write(r["exec_summary"] or "_Not summarized yet._")
+                doc_list(r)
+                if st.toggle("Show details, drivers and risks from this revisit", key=f"rv_{r['id']}"):
+                    pitch_details(r, s)
+                    show_items(r, s)
+    with tabs[5]:
+        peers_section(s)
+
+
+# ================================================================== UPLOAD (single)
+def page_upload():
+    st.header("Upload a pitch or a revisit")
+    st.caption("Add the write-up, model and deck in any mix of PDF, Word, Excel and PowerPoint. "
+               "Company name, sector and industry fill in from Yahoo Finance.")
+    kind_lbl = st.radio("What are you uploading?", ["New pitch", "Revisit by the PM team"], horizontal=True)
+    kind = "pitch" if kind_lbl == "New pitch" else "revisit"
+    c1, c2 = st.columns([1, 2])
+    ticker = c1.text_input("Ticker (Yahoo format, e.g. AAPL, 7203.T, SAP.DE)").strip().upper()
+    profile = {}
+    with c2:
+        if ticker:
+            existing = db.stock(ticker)
+            if existing and existing.get("name"):
+                profile = existing
+                st.success(f"In the library: **{existing['name']}** · {existing['sector']} / {existing['industry']}")
+            else:
+                prof, err = c_lookup(ticker)
+                if prof:
+                    profile = prof
+                    st.success(f"**{prof['name']}** · {prof['sector']} / {prof['industry']} · {prof['country']}")
+                else:
+                    st.warning(err + " You can type the details below.")
+                if kind == "revisit":
+                    st.info("This stock has no original pitch in the library yet; the revisit will still be filed under it.")
+    with st.expander("Override company name / sector / industry", expanded=bool(ticker) and not profile):
+        o1, o2, o3 = st.columns(3)
+        name = o1.text_input("Company name", profile.get("name") or "")
+        sector = o2.text_input("Sector", profile.get("sector") or "")
+        industry = o3.text_input("Industry", profile.get("industry") or "")
+
+    c1, c2, c3 = st.columns(3)
+    portfolio = c1.selectbox("Portfolio", list(db.portfolios()))
+    known_date = c2.checkbox("I know the date", value=False,
+                             help="If unticked, the date is taken from the AI pitch file.")
+    pdate = c2.date_input("Pitch / revisit date", value=dt.date.today(), disabled=not known_date)
+    added = c3.radio("Added to portfolio?" if kind == "pitch" else "Kept in portfolio after the revisit?",
+                     ["Yes", "No"], horizontal=True)
+
+    files = st.file_uploader("Files", type=["pdf", "docx", "xlsx", "xlsm", "pptx"], accept_multiple_files=True)
+    st.markdown("**AI pitch file** (drivers, risks, KPIs, catalysts, price target, comps). "
+                "Optional now; you can import it later from the stock page.")
+    with st.expander(f"How to make it: get the {'revisit' if kind == 'revisit' else 'pitch'} prompt"):
+        prompt_box(kind, "up")
+    ai_text, ai_name = ai_input("up")
+    if ai_text.strip():
+        chk, errs, wrn = aifile.read(ai_text, expect_ticker=ticker or None, expect_kind=kind)
+        if errs:
+            show_result(errs, [])
+        else:
+            st.success(f"AI pitch file looks good: {len(chk['drivers'])} drivers, {len(chk['risks'])} risks, "
+                       f"price target {fmt_price(chk['price_target'], chk['price_target_currency'])}.")
+    if st.button("Save to library", type="primary", disabled=not (ticker and files)):
+        stock, err = ingest.ensure_stock(ticker, {"name": name, "sector": sector, "industry": industry})
+        with st.spinner("Reading files…"):
+            pid, warns = ingest.add_pitch(ticker, kind, portfolio, pdate.isoformat() if known_date else None, added,
+                                          [(f.name, f.getvalue()) for f in files])
+        for w in warns:
+            st.warning(w)
+        db.log(who(), f"uploaded {kind}", ticker, f"{len(files)} file(s), portfolio {portfolio}, added {added or 'n/a'}")
+        if ai_text.strip():
+            errs, wrn = ingest.import_ai_file(pid, ai_text, ai_name)
+            if errs:
+                show_result(errs, wrn)
+                st.warning("The documents are saved. Fix the AI pitch file and import it from the stock page.")
+            else:
+                show_result([], wrn)
+                st.success("Saved with the AI pitch file.")
+        else:
+            st.success("Saved. Import the AI pitch file later from the stock page (Pitch details tab).")
+        open_button(ticker, key="up_open", label=f"Open {ticker}")
+
+
+# ================================================================== BULK UPLOAD
+def page_bulk():
+    st.header("Bulk upload")
+    st.caption("Load the pitch history, or add new material to stocks already in the library. "
+               "Upload loose files, .zip archives (folders inside are kept) or a whole folder. The ticker and date "
+               "are read from file and folder names, e.g. `NVDA/2024-03-15/writeup.pdf` or `NVDA_2024-03-15_deck.pptx`. "
+               "Check the table, fix anything wrong, then import. Files with the same ticker, type and date become one pitch. "
+               "AI pitch files (.json from the prompt) can go in the same batch: they are matched to their pitch by ticker, type and date.")
+    c1, c2, c3 = st.columns(3)
+    batch_pf = c1.selectbox("Portfolio for this batch", list(db.portfolios()))
+    batch_kind = c2.selectbox("Type for this batch", ["pitch", "revisit"],
+                              help="Files whose path contains 'revisit' are marked as revisits automatically.")
+    batch_added = c3.selectbox("Added (default)", ["Yes", "No", ""])
+
+    sources = ["Files or .zip", "A folder (browse)"] + ([] if cloud.enabled() else ["A folder path on this computer"])
+    src = st.radio("Source", sources, horizontal=True)
+    raw: list[tuple[str, bytes]] = []
+    if src == "Files or .zip":
+        ups = st.file_uploader("Files or zips", type=["pdf", "docx", "xlsx", "xlsm", "pptx", "zip", "json", "txt"],
+                               accept_multiple_files=True, key="bulk_files")
+        raw = [(f.name, f.getvalue()) for f in ups or []]
+    elif src == "A folder (browse)":
+        ups = st.file_uploader("Folder", type=["pdf", "docx", "xlsx", "xlsm", "pptx", "zip", "json", "txt"],
+                               accept_multiple_files="directory", key="bulk_dir")
+        raw = [(f.name, f.getvalue()) for f in ups or []]
+    else:
+        folder = st.text_input("Folder path", placeholder="e.g. C:/Users/you/Documents/AIM Pitches or ~/AIM Pitches",
+                               help="Best for large histories: no upload size limit. Subfolders are included.")
+        if folder:
+            if not Path(folder).expanduser().is_dir():
+                st.error("That folder does not exist on this computer.")
+            else:
+                with st.spinner("Reading folder…"):
+                    raw = [(n, d) for n, d in ingest.read_local_folder(folder)]
+    files = ingest.expand_uploads(raw)
+    ai_files = [(n, d) for n, d in files if aifile.looks_like_ai_file(n, d)]
+    files = [(n, d) for n, d in files if not aifile.looks_like_ai_file(n, d) and not n.lower().endswith((".json", ".txt"))]
+    if ai_files:
+        st.write(f"**{len(ai_files)}** AI pitch file(s) found; they are imported after the documents.")
+    if not files and not ai_files:
+        return
+    if not files:
+        if st.button("Import the AI pitch files", type="primary"):
+            for line in import_many_ai_files(ai_files):
+                st.write(line)
+        return
+    st.write(f"**{len(files)}** supported file(s) found.")
+    data_by_path = {}
+    for name, data in files:
+        data_by_path[name] = data
+    df = pd.DataFrame([{
+        "file": name, "ticker": ingest.guess_ticker(name), "type": ingest.guess_kind(name) or batch_kind,
+        "portfolio": batch_pf, "date": ingest.guess_date(name) or "", "added": batch_added,
+    } for name in data_by_path])
+    edited = st.data_editor(
+        df, hide_index=True, width="stretch", disabled=["file"],
+        column_config={
+            "type": st.column_config.SelectboxColumn(options=["pitch", "revisit"]),
+            "portfolio": st.column_config.SelectboxColumn(options=list(db.portfolios())),
+            "added": st.column_config.SelectboxColumn(options=["Yes", "No", ""]),
+            "date": st.column_config.TextColumn(help="YYYY-MM-DD, or blank to read it from the pitch"),
+        })
+    merge = st.checkbox("If the stock already has a matching pitch (same ticker, type and date, or its only undated "
+                        "original pitch), add these files to it instead of creating a new one", value=True)
+    missing = edited[edited["ticker"].fillna("").str.strip() == ""]
+    if len(missing):
+        st.warning(f"{len(missing)} file(s) have no ticker; fill them in before importing.")
+    bad_dates = [d for d in edited["date"].fillna("") if d and not _is_date(d)]
+    if bad_dates:
+        st.warning(f"Fix these dates (use YYYY-MM-DD): {', '.join(sorted(set(bad_dates)))}")
+    if st.button("Import", type="primary", disabled=bool(len(missing) or bad_dates) or (edited.empty and not ai_files)):
+        edited = edited.fillna("")
+        groups = edited.groupby(["ticker", "type", "date", "portfolio", "added"], dropna=False)
+        bar = st.progress(0.0)
+        log = []
+        for n, ((tk, kind, date, pf, added), g) in enumerate(groups, start=1):
+            tk = tk.strip().upper()
+            _, err = ingest.ensure_stock(tk)
+            if err:
+                log.append(f"⚠️ {tk}: {err}")
+            files_g = [(fn, data_by_path[fn]) for fn in g["file"]]
+            existing = ingest.find_pitch(tk, kind, date or None) if merge else None
+            if existing:
+                pid = existing["id"]
+                warns = ingest.add_files(pid, files_g)
+                msg = f"added {len(g)} file(s) to the existing {kind} of {existing['pitch_date'] or 'unknown date'}"
+            else:
+                pid, warns = ingest.add_pitch(tk, kind, pf, date or None, added or None, files_g)
+                msg = f"new {kind} with {len(g)} file(s)"
+            log += [f"⚠️ {tk}: {w}" for w in warns]
+            log.append(f"✅ {tk}: {msg}")
+            bar.progress(n / max(len(groups), 1))
+        st.success(f"Done: {len(groups)} pitch(es) created or updated.")
+        db.log(who(), "bulk upload", None, f"{len(groups)} pitch(es), {len(edited)} file(s)")
+        log += import_many_ai_files(ai_files)
+        for line in log:
+            st.write(line)
+
+
+def import_many_ai_files(ai_files: list[tuple[str, bytes]]) -> list[str]:
+    """Match each AI pitch file to its pitch (ticker, type, date) and import it. Returns log lines."""
+    log = []
+    for name, data in ai_files:
+        out, errs, _ = aifile.read(aifile.decode(data))
+        if errs:
+            log.append(f"❌ {name}: " + " ".join(errs))
+            continue
+        p, why = ingest.match_ai_file(out)
+        if not p:
+            log.append(f"❌ {name}: {why}")
+            continue
+        errs, wrn = ingest.import_ai_file(p["id"], aifile.decode(data), name)
+        if errs:
+            log.append(f"❌ {name}: " + " ".join(errs))
+        else:
+            log.append(f"✅ {name} → {p['ticker']} {p['kind']} {p['pitch_date'] or ''}" + (f" ({len(wrn)} note(s): " + " ".join(wrn) + ")" if wrn else ""))
+    return log
+
+
+def _is_date(x: str) -> bool:
+    try:
+        dt.date.fromisoformat(x.strip())
+        return True
+    except ValueError:
+        return False
+
+
+# ================================================================== LIBRARY
+def page_library():
+    st.header("Library")
+    stocks = db.all_stocks()
+    if not stocks:
+        st.info("Empty. Upload a pitch first.")
+        return
+    df = pd.DataFrame(stocks)[["ticker", "name", "sector", "industry", "portfolios", "n_pitches", "last_date"]]
+    df.columns = ["Ticker", "Company", "Sector", "Industry", "Portfolio(s)", "Pitches + revisits", "Latest date"]
+    st.dataframe(df, hide_index=True, width="stretch")
+    pending = db.rows("SELECT p.id, p.ticker, p.kind, p.pitch_date FROM pitches p WHERE extraction_status != 'done'")
+    c1, c2 = st.columns([3, 1])
+    t = c1.selectbox("Open a stock", [s["ticker"] for s in stocks])
+    with c2:
+        st.write("")
+        open_button(t, key="lib_open", label="Open")
+    if pending:
+        st.subheader(f"{len(pending)} pitch(es) without an AI pitch file")
+        st.dataframe(pd.DataFrame(pending), hide_index=True)
+    st.subheader("Import many AI pitch files at once")
+    st.caption("Each file is matched to its pitch or revisit by ticker, type and date.")
+    many = st.file_uploader("AI pitch files", type=["json", "txt"], accept_multiple_files=True, key="lib_ai")
+    if not is_editor():
+        st.caption("Editors can import AI pitch files here.")
+        return
+    if st.button("Import them", disabled=not many):
+        for line in import_many_ai_files([(f.name, f.getvalue()) for f in many]):
+            st.write(line)
+        db.log(who(), "imported AI pitch files (batch)", None, f"{len(many)} file(s)")
+
+
+# ================================================================== AI PROMPTS
+def page_prompts():
+    st.header("AI prompts")
+    st.caption("Any AI chatbot works (ChatGPT, Claude, Gemini, Copilot…), free or paid, school or personal account. "
+               "Nothing is tied to one person's account: the prompt and the file it produces belong to the library.")
+    t1, t2, t3 = st.tabs(["New pitch", "PM revisit", "Check a file"])
+    with t1:
+        prompt_box("pitch", "pp")
+    with t2:
+        prompt_box("revisit", "pr")
+    with t3:
+        st.caption("Check an AI pitch file without saving anything.")
+        text, _ = ai_input("chk")
+        if st.button("Check", disabled=not text.strip()):
+            out, errs, wrn = aifile.read(text)
+            show_result(errs, wrn)
+            if out:
+                st.success(f"Valid {out['kind']} file for {out['ticker']}: {len(out['drivers'])} drivers, "
+                           f"{len(out['risks'])} risks, {sum(len(i['kpis']) for i in out['drivers'] + out['risks'])} KPIs, "
+                           f"{len(out['comps'])} comps.")
+
+
+# ================================================================== SETTINGS
+def page_settings():
+    st.header("Settings")
+    st.subheader("Portfolios and benchmarks")
+    st.dataframe(pd.DataFrame([{"Portfolio": k, "Benchmark": v} for k, v in db.portfolios().items()]), hide_index=True)
+    with st.form("pf"):
+        a, b = st.columns(2)
+        n = a.text_input("Portfolio name")
+        bm = b.text_input("Benchmark ticker (Yahoo)")
+        if st.form_submit_button("Add or update portfolio") and n and bm:
+            db.add_portfolio(n, bm)
+            db.log(who(), "added/updated portfolio", None, f"{n} vs {bm}")
+            st.rerun()
+    st.subheader("AI step")
+    st.write("The library calls no AI service and needs no API key. Students make the AI pitch file in their own "
+             "chatbot with the prompts on the **AI prompts** page (stored in the `prompts/` folder; edit them there).")
+    st.subheader("Rebuild search index")
+    if st.button("Rebuild"):
+        for p in db.rows("SELECT id FROM pitches"):
+            db.reindex(p["id"])
+        st.success("Done.")
+
+
+# ================================================================== WEEKLY REPORT
+def page_report():
+    st.header("Weekly KPI news report")
+    st.caption("This week's news for each holding, checked against its KPIs. The summary is written in your own "
+               "chatbot (no API key), like the AI pitch file. Headlines and links always come from the news pack.")
+    if is_editor():
+        with st.expander("1. Gather this week's news", expanded=True):
+            hold = [h["ticker"] for h in report.holdings()]
+            everything = [x["ticker"] for x in db.all_stocks()]
+            pick = st.multiselect("Stocks (default: holdings, i.e. latest pitch Added = Yes)", everything,
+                                  default=[t for t in hold if t in everything])
+            days = st.slider("News from the last N days", 3, 14, 7)
+            if st.button("Gather news", type="primary", disabled=not pick):
+                with st.spinner(f"Collecting headlines for {len(pick)} stock(s)…"):
+                    pack = report.gather(pick, days)
+                rid = report.save_draft(pack, who())
+                db.log(who(), "gathered weekly news", None, f"report {rid}: {len(pick)} stocks, "
+                       f"{sum(len(x['news']) for x in pack['stocks'])} headlines")
+                st.rerun()
+    r = report.latest()
+    if not r or not r["pack"]:
+        st.info("No report yet." + (" Gather news above to start one." if is_editor() else ""))
+        return
+    pack = r["pack"]
+    n_news = sum(len(x["news"]) for x in pack["stocks"])
+    st.subheader(f"Latest: week of {r['week_of']}")
+    st.caption(f"Started by {r['created_by']} · {len(pack['stocks'])} stocks · {n_news} headlines · "
+               + ("AI summary uploaded" if r["summary"] else "no AI summary yet"))
+    if is_editor():
+        with st.expander("2. Summarize in your chatbot", expanded=not r["summary"]):
+            st.markdown("Copy the text below (prompt + news pack) into a new chat in any chatbot, send it, and "
+                        "upload the JSON reply in step 3.")
+            txt = report.prompt_with_pack(pack)
+            st.download_button("Download prompt + news pack (.txt)", txt.encode(), file_name=f"AIM_report_prompt_{r['week_of']}.txt")
+            st.code(txt, language=None, height=300)
+        with st.expander("3. Upload the chatbot's reply", expanded=not r["summary"]):
+            up = st.file_uploader("Reply file (.json or .txt)", type=["json", "txt"], key=f"rep_up_{r['id']}")
+            pasted = st.text_area("…or paste the reply here", key=f"rep_txt_{r['id']}", height=150)
+            text = aifile.decode(up.getvalue()) if up else pasted
+            if st.button("Check and save summary", disabled=not text.strip()):
+                out, errs, wrn = report.read_summary(text, pack)
+                show_result(errs, wrn)
+                if out:
+                    db.execute("UPDATE reports SET summary_json=?, path=NULL WHERE id=?", (json.dumps(out), r["id"]))
+                    db.log(who(), "uploaded weekly summary", None, f"report {r['id']}")
+                    st.success("Summary saved.")
+                    st.button("Show the report")
+    st.subheader("Report")
+    if r["summary"] and r["summary"].get("overview"):
+        st.info(r["summary"]["overview"])
+    icon = {"supports": "🟢", "challenges": "🔴", "neutral": "⚪"}
+    for s_ in pack["stocks"]:
+        ss = (r["summary"] or {}).get("stocks", {}).get(s_["ticker"])
+        with st.expander(f"{s_['ticker']} · {s_['name']} · {len(s_['news'])} headline(s)"):
+            news = {x["id"]: x for x in s_["news"]}
+            if ss:
+                st.write(ss["summary"])
+                for it in ss["items"]:
+                    x = news[it["id"]]
+                    st.markdown(f"{icon[it['flag']]} **{it['kpi']}**: {it['why']}  \n"
+                                f"<small>[{x['title']}]({x.get('url') or '#'}) · {x.get('publisher') or ''} · {x.get('date') or ''}</small>",
+                                unsafe_allow_html=True)
+            else:
+                for x in s_["news"]:
+                    st.markdown(f"- [{x['title']}]({x.get('url') or '#'}) · {x.get('publisher') or ''} · {x.get('date') or ''}")
+                if not s_["news"]:
+                    st.caption("No news found.")
+    pdf = c_report_pdf(r["id"], r["path"], r["pack_json"], r["summary_json"])
+    a, b = st.columns(2)
+    a.download_button("Download PDF", pdf, file_name=f"AIM_KPI_report_{r['week_of']}.pdf", mime="application/pdf",
+                      type="primary")
+    if is_editor():
+        with b.popover("Email the report"):
+            if not report.email_ready():
+                st.caption("Email isn't set up. Add SMTP_USER and SMTP_PASSWORD (the club Gmail and its app password) "
+                           "to the app's secrets.")
+            else:
+                to = st.text_area("Send to (comma separated)", report.email_settings()["to"])
+                if st.button("Send now", type="primary"):
+                    rcpt = report.parse_recipients(to)
+                    if not rcpt:
+                        st.error("Enter at least one email address.")
+                    else:
+                        try:
+                            report.send(pdf, r["week_of"], rcpt, (r["summary"] or {}).get("overview", ""))
+                        except Exception as e:  # noqa: BLE001
+                            st.error(f"Sending failed: {e}")
+                        else:
+                            db.execute("UPDATE reports SET emailed_to=? WHERE id=?", (", ".join(rcpt), r["id"]))
+                            db.log(who(), "emailed weekly report", None, f"report {r['id']} to {len(rcpt)} recipient(s)")
+                            st.success(f"Sent to {len(rcpt)} recipient(s).")
+    if r.get("emailed_to"):
+        st.caption(f"Emailed to: {r['emailed_to']}")
+    past = report.all_reports()[1:]
+    if past:
+        st.subheader("Earlier reports")
+        for p_ in past:
+            c1, c2 = st.columns([4, 1])
+            c1.write(f"Week of {p_['week_of']} · by {p_['created_by']} · "
+                     + ("with AI summary" if p_["summary"] else "headlines only")
+                     + (f" · emailed to {p_['emailed_to']}" if p_.get("emailed_to") else ""))
+            if p_["pack"]:
+                c2.download_button("PDF", c_report_pdf(p_["id"], p_["path"], p_["pack_json"], p_["summary_json"]),
+                                   file_name=f"AIM_KPI_report_{p_['week_of']}.pdf", key=f"rp_{p_['id']}")
+
+
+@st.cache_data(show_spinner="Building the PDF…", max_entries=20)
+def c_report_pdf(rid, path, pack_json, summary_json):
+    """Build (or fetch the saved copy of) a report PDF; the inputs are the cache key."""
+    if path:
+        data = db.read_file(path)
+        if data:
+            return data
+    pdf = report.build_pdf(json.loads(pack_json), json.loads(summary_json) if summary_json else None)
+    with db.deferred_push():
+        saved = db.save_file("reports", rid, f"AIM_KPI_report_{rid}.pdf", pdf)
+        db.execute("UPDATE reports SET path=? WHERE id=?", (saved, rid))
+    return pdf
+
+
+# ================================================================== ACTIVITY
+def page_activity():
+    st.header("Activity")
+    st.caption("Every upload and edit, newest first.")
+    log = db.rows("SELECT at AS 'When (UTC)', who AS 'Who', action AS 'What', ticker AS 'Ticker', detail AS 'Detail' "
+                  "FROM audit ORDER BY id DESC LIMIT 500")
+    if log:
+        st.dataframe(pd.DataFrame(log), hide_index=True, width="stretch")
+    else:
+        st.info("Nothing yet.")
+
+
+# One upload of the library per page run, however many changes it made (pushed even if the run ends in st.rerun).
+with db.deferred_push():
+    {"Search": page_search, "Stock page": page_stock, "Upload a pitch": page_upload, "Bulk upload": page_bulk,
+     "Weekly report": page_report, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
+     "Settings": page_settings}[page]()
