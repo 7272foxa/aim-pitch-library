@@ -27,7 +27,7 @@ code, .stCode, pre { font-family: var(--font-mono) !important; }
 
 /* one centered working column */
 [data-testid="stMainBlockContainer"], .block-container { max-width: 1152px !important; padding: 0 16px 64px !important; }
-header[data-testid="stHeader"] { background: transparent; height: 0; }
+header[data-testid="stHeader"] { display: none !important; }
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] { display: none; }
 
 /* sticky top bar: brand left, tabs right */
