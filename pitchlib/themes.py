@@ -52,18 +52,47 @@ THEMES: dict[str, list[str]] = {
                                     r"\bself[- ]help", r"\bfix(ing)? the", r"\brecovery plan", r"\bstrategic plan", r"\btransformation"],
 }
 NAMES = list(THEMES)
+
+# risk types, same idea
+RISK_THEMES: dict[str, list[str]] = {
+    "Competition": [r"\bcompeti", r"\brivals?\b", r"\bnew entrants?", r"\bprice war", r"\bmarket share loss", r"\blose share",
+                    r"\bdisrupt", r"\bcommoditi", r"\bsubstitut"],
+    "Macro / demand slowdown": [r"\bmacro", r"\brecession", r"\bslowdown", r"\bconsumer (spending|weakness|pullback)", r"\bdemand (weakness|slowdown|softness)",
+                                r"\binterest rates?", r"\binflation", r"\bcyclical", r"\beconomic", r"\bunemployment", r"\bhousing"],
+    "Execution / management": [r"\bexecution", r"\bexecute", r"\bmanagement", r"\bintegration", r"\bdelays?\b", r"\bcost overruns?",
+                               r"\bramp", r"\bturnaround (fails|risk)", r"\bkey person", r"\bceo\b", r"\bsuccession"],
+    "Valuation": [r"\bvaluation", r"\bmultiple (compression|contraction)", r"\bpriced in", r"\bexpensive", r"\bpremium (multiple|valuation)",
+                  r"\bde-?rat"],
+    "Regulation / legal": [r"\bregulat", r"\blegal\b", r"\blitigation", r"\blawsuits?", r"\bantitrust", r"\bfda\b", r"\bgovernment",
+                           r"\bpolicy", r"\bcompliance", r"\blicen[cs]", r"\breimbursement", r"\bsanctions?"],
+    "Customer / supplier concentration": [r"\bconcentration", r"\blargest customers?", r"\bkey customers?", r"\bsingle (customer|supplier)",
+                                          r"\bdependence on", r"\breliance on", r"\bcustomer loss", r"\bcontract (loss|renewal)"],
+    "Input costs / margins": [r"\binput costs?", r"\braw materials?", r"\bcommodity", r"\blabor (costs?|shortage|inflation)", r"\bwage",
+                              r"\bfood costs?", r"\bfreight", r"\bmargin (pressure|compression|squeeze)", r"\bsqueez", r"\bcosts? (rise|increase|inflation)"],
+    "Debt / liquidity": [r"\bdebt\b", r"\bleverage", r"\bliquidity", r"\brefinanc", r"\bcovenant", r"\bcredit (rating|risk)", r"\bdilution",
+                         r"\bcash burn", r"\bbalance sheet"],
+    "Currency / geopolitical": [r"\bcurrency", r"\bfx\b", r"\bexchange rates?", r"\bgeopolit", r"\btariffs?", r"\btrade war", r"\bchina\b",
+                                r"\bwar\b", r"\bpolitical", r"\bemerging market"],
+    "Technology / product": [r"\btechnolog", r"\bobsole", r"\bproduct (failure|recall|cycle)", r"\brecall", r"\bcyber", r"\bclinical (trial|failure)",
+                             r"\bpipeline (risk|failure)", r"\bpatent"],
+    "Supply chain": [r"\bsupply chain", r"\bsuppl(y|ier) (disruption|shortage|risk)", r"\bshortages?", r"\bsourcing", r"\binventory"],
+    "ESG / reputation": [r"\besg\b", r"\breputation", r"\bclimate", r"\benvironmental", r"\bscandal", r"\bbrand (damage|risk)", r"\bfood safety"],
+}
+RISK_NAMES = list(RISK_THEMES)
 _RX = {n: [re.compile(p) for p in pats] for n, pats in THEMES.items()}
+_RRX = {n: [re.compile(p) for p in pats] for n, pats in RISK_THEMES.items()}
 _TITLE_WEIGHT = 2
 
 
-def classify(title: str | None, detail: str | None = None, max_n: int = 3) -> list[str]:
-    """The best-fitting driver types for a driver, by key words (title counts double)."""
+def classify(title: str | None, detail: str | None = None, max_n: int = 3, kind: str = "driver") -> list[str]:
+    """The best-fitting driver (or risk) types for an item, by key words (title counts double)."""
     t, d = (title or "").lower(), (detail or "").lower()
+    rx, names = (_RRX, RISK_NAMES) if kind == "risk" else (_RX, NAMES)
     scored = []
-    for n, rxs in _RX.items():
+    for n, rxs in rx.items():
         sc = sum(_TITLE_WEIGHT for r in rxs if r.search(t)) + sum(1 for r in rxs if r.search(d))
         if sc:
-            scored.append((sc, -NAMES.index(n), n))
+            scored.append((sc, -names.index(n), n))
     scored.sort(reverse=True)
     return [n for _, _, n in scored[:max_n]]
 
@@ -85,13 +114,23 @@ _ALIASES.update({_key(a): n for a, n in [
     ("comps", "Same-store sales / demand recovery"), ("demand recovery", "Same-store sales / demand recovery")]})
 
 
-def norm(values) -> list[str]:
+_RALIASES = {_key(n): n for n in RISK_NAMES}
+_RALIASES.update({_key(n.split(" / ")[0]): n for n in RISK_NAMES})
+_RALIASES.update({_key(a): n for a, n in [("macro", "Macro / demand slowdown"), ("execution", "Execution / management"),
+    ("regulation", "Regulation / legal"), ("regulatory", "Regulation / legal"), ("concentration", "Customer / supplier concentration"),
+    ("customer concentration", "Customer / supplier concentration"), ("input costs", "Input costs / margins"),
+    ("debt", "Debt / liquidity"), ("leverage", "Debt / liquidity"), ("fx", "Currency / geopolitical"), ("currency", "Currency / geopolitical"),
+    ("geopolitical", "Currency / geopolitical"), ("technology", "Technology / product"), ("esg", "ESG / reputation")]})
+
+
+def norm(values, kind: str = "driver") -> list[str]:
     """Map what a chatbot or editor wrote to the fixed list; unknown names are dropped."""
     if isinstance(values, str):
         values = re.split(r"\s*[;,]\s*", values)
+    aliases = _RALIASES if kind == "risk" else _ALIASES
     out = []
     for v in values or []:
-        n = _ALIASES.get(_key(str(v)))
+        n = aliases.get(_key(str(v)))
         if n and n not in out:
             out.append(n)
     return out

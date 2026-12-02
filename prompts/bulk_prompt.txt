@@ -35,6 +35,7 @@ RULES FOR EVERY ENTRY
 6. "good_direction" is "up", "down" or "stable": which way is good for the thesis.
 6b. Each growth driver gets "themes": 1 to 2 driver types from this list, written exactly as shown, that best
     describe it: "Store / unit growth", "Same-store sales / demand recovery", "Macro tailwind", "Mispricing / valuation gap", "New contracts / customers", "Revenue mix shift", "Margin expansion", "New products / innovation", "Market share gains", "Pricing power", "M&A / corporate action", "Capital returns / balance sheet", "Geographic expansion", "Secular industry trend", "Turnaround / new management".
+6c. Each risk factor gets "themes": 1 to 2 risk types from this list, written exactly as shown: "Competition", "Macro / demand slowdown", "Execution / management", "Valuation", "Regulation / legal", "Customer / supplier concentration", "Input costs / margins", "Debt / liquidity", "Currency / geopolitical", "Technology / product", "Supply chain", "ESG / reputation".
 7. "yahoo_metric": if Yahoo Finance measures the KPI directly, use one of these keys, otherwise "none":
    share_price, revenue_ttm, revenue_growth_yoy, earnings_growth_yoy, gross_margin, operating_margin, ebitda_margin,
    net_margin, roe, eps_ttm, forward_eps, free_cash_flow, total_debt, debt_to_equity, trailing_pe, forward_pe,
@@ -98,6 +99,7 @@ FORMAT OF ONE ENTRY (replace the example values; keep every key; "format" stays 
       "quote": "Exact words copied from the file.",
       "source_file": "ZBRA_deck.pptx",
       "location": "SLIDE 12",
+      "themes": ["Competition"],
       "kpis": [
         {"name": "Gross margin", "description": "Pricing pressure shows up here first", "data_source": "Yahoo Finance", "good_direction": "stable", "yahoo_metric": "gross_margin"}
       ]

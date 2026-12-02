@@ -29,7 +29,7 @@ try:
 except Exception:  # noqa: BLE001 - having no secrets file locally is normal
     pass
 
-from pitchlib import themes, aifile, cloud, db, extract, ingest, market, report, search, ui  # noqa: E402
+from pitchlib import themes, trends, aifile, cloud, db, extract, ingest, market, report, search, ui  # noqa: E402
 
 st.set_page_config(page_title="AIM Pitch Library", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 try:
@@ -64,7 +64,7 @@ def who() -> str:
 
 
 EDIT_PAGES = ["Upload a pitch", "Bulk upload", "Settings"]
-ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "KPI report", "AI prompts", "Library",
+ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "KPI report", "Trends", "AI prompts", "Library",
              "Activity", "Settings"]
 PAGES = [p_ for p_ in ALL_PAGES if is_editor() or p_ not in EDIT_PAGES]
 
@@ -470,17 +470,19 @@ def show_items(p, s):
         st.subheader(title)
         for it in [i for i in items if i["type"] == typ]:
             with st.container(border=True):
-                th = themes.split(it.get("themes")) if typ == "driver" else []
-                st.markdown(f"**{ui.esc(it['title'])}** " + "".join(ui.chip(x, "accent") for x in th),
-                            unsafe_allow_html=True)
+                th = themes.split(it.get("themes"))
+                st.markdown(f"**{ui.esc(it['title'])}** " + "".join(ui.chip(x, "accent" if typ == "driver" else "bad")
+                                                                     for x in th), unsafe_allow_html=True)
                 st.write(it["detail"])
-                if typ == "driver" and is_editor():
-                    with st.popover("Driver type", icon=":material/sell:"):
-                        new = st.multiselect("Driver type", themes.NAMES, default=th, key=f"th_{it['id']}",
+                if is_editor():
+                    word = "Driver type" if typ == "driver" else "Risk type"
+                    names = themes.NAMES if typ == "driver" else themes.RISK_NAMES
+                    with st.popover(word, icon=":material/sell:"):
+                        new = st.multiselect(word, names, default=[x for x in th if x in names], key=f"th_{it['id']}",
                                              max_selections=3)
                         if st.button("Save", key=f"thsave_{it['id']}"):
-                            db.set_item_themes(it["id"], new)
-                            db.log(who(), "set driver type", s["ticker"], f"{it['title']}: {', '.join(new) or 'none'}")
+                            db.set_item_themes(it["id"], new, typ)
+                            db.log(who(), f"set {word.lower()}", s["ticker"], f"{it['title']}: {', '.join(new) or 'none'}")
                             st.rerun()
                 cite = f"{it['source_file']}, {it['location']}"
                 if it["quote"]:
@@ -1147,6 +1149,142 @@ def page_settings():
         st.success("Done.")
 
 
+# ================================================================== TRENDS
+VOTE_COLORS = {"Added": "#1f5c99", "Not added": "#C99700"}
+PCT = {"Approval rate": st.column_config.NumberColumn(format="percent")}
+
+
+def vote_bars(data: list[dict], cat: str, horizontal: bool, domain: list | None = None):
+    """Stacked Added / Not added bars per category, with the approval rate written beside each bar."""
+    import altair as alt
+
+    long = [{cat: d[cat], "Vote": v, "Pitches": d[v], "order": k}
+            for d in data for k, v in enumerate(VOTE_COLORS) if d.get(v)]
+    if not long:
+        return None
+    df = pd.DataFrame(long)
+    lab = pd.DataFrame([{cat: d[cat], "Pitches": d["Pitches"], "label": f"{d['Approval rate']:.0%}"} for d in data])
+    order = domain or [d[cat] for d in data]
+    color = alt.Color("Vote:N", scale=alt.Scale(domain=list(VOTE_COLORS), range=list(VOTE_COLORS.values())),
+                      legend=alt.Legend(orient="top", title=None, labelColor="#14202e"))
+    axis = alt.Axis(tickMinStep=1, labelColor="#556275", titleColor="#556275", gridColor="#e6ebf1")
+    if horizontal:
+        q, c = alt.X("Pitches:Q", title="Pitches", axis=axis), alt.Y(f"{cat}:N", sort=order, title=None,
+                                                                     axis=alt.Axis(labelColor="#14202e", labelLimit=240,
+                                                                                   labelOverlap=False))
+        text = alt.Chart(lab).mark_text(align="left", dx=6, color="#556275", fontSize=12).encode(
+            x="Pitches:Q", y=alt.Y(f"{cat}:N", sort=order), text="label:N")
+        h = max(140, 32 * len(data))
+    else:
+        q, c = alt.Y("Pitches:Q", title="Pitches", axis=axis), alt.X(f"{cat}:N", sort=order, title=None,
+                                                                     scale=alt.Scale(domain=order),
+                                                                     axis=alt.Axis(labelAngle=-45, labelOverlap=False,
+                                                                                   labelColor="#14202e"))
+        text = alt.Chart(lab).mark_text(baseline="bottom", dy=-4, color="#556275", fontSize=12).encode(
+            y="Pitches:Q", x=alt.X(f"{cat}:N", sort=order), text="label:N")
+        h = 300
+    bars = alt.Chart(df).mark_bar(stroke="#ffffff", strokeWidth=2, cornerRadius=3).encode(
+        q, c, color=color, order=alt.Order("order:Q"),
+        tooltip=[alt.Tooltip(f"{cat}:N"), "Vote:N", "Pitches:Q"])
+    return (bars + text).properties(height=h)
+
+
+def trends_body(rows: list[dict], pf: str | None, mode: str, pick: list[str], years: list[str], key: str):
+    if not rows:
+        st.info("No pitches match these filters.")
+        return
+    added = sum(1 for r in rows if r["vote"] == "Added")
+    m = st.columns(4)
+    m[0].metric("Pitches", len(rows))
+    m[1].metric("Added", added)
+    m[2].metric("Approval rate", f"{added / len(rows):.0%}", help="Pitches added ÷ all pitches.")
+    m[3].metric("Stocks", len({r["ticker"] for r in rows}))
+    avg = added / len(rows)
+
+    st.subheader("Pitches by semester" if mode == "semester" else "Pitches by school year")
+    yr = trends.by_year(rows)
+    ch = vote_bars(yr, "Period", horizontal=False, domain=sorted(pick, key=trends.period_key) or years)
+    if ch is not None:
+        st.altair_chart(ch, width="stretch")
+    st.caption("The % above each bar is the share of that period's pitches that were added.")
+    with st.expander("See the numbers"):
+        st.dataframe(pd.DataFrame(yr), hide_index=True, width="stretch", column_config=PCT)
+
+    for kind, title in (("driver", "Growth driver types"), ("risk", "Risk types")):
+        st.subheader(title)
+        ts = trends.type_stats(rows, kind)
+        st.caption(("Pitches with a driver of each type, and how many of them were added. "
+                    if kind == "driver" else "Pitches naming a risk of each type, and how many were still added. ")
+                   + f"Overall approval rate: {avg:.0%}. A pitch can count under more than one type.")
+        if not ts:
+            st.caption("No types tagged yet.")
+            continue
+        ch = vote_bars(ts, "Type", horizontal=True)
+        if ch is not None:
+            st.altair_chart(ch, width="stretch")
+        if kind == "driver":
+            best = [t for t in ts if t["Pitches"] >= 3]
+            if best:
+                top = max(best, key=lambda t: t["Approval rate"])
+                low = min(best, key=lambda t: t["Approval rate"])
+                st.markdown(f"Among types with at least 3 pitches, **{top['Type']}** gets voted in most often "
+                            f"({top['Approval rate']:.0%}) and **{low['Type']}** least often ({low['Approval rate']:.0%}).")
+        miss = trends.untagged(rows, kind)
+        if miss:
+            st.caption(f"{miss} {kind}(s) have no type yet. Editors can set one on the stock page.")
+        sel = st.selectbox("Show examples of", [t["Type"] for t in ts], key=f"tr_ex_{kind}_{key}")
+        ex = trends.examples(rows, kind, sel)
+        st.markdown("".join(f"<div style='margin:4px 0'><span class='aim-tk'>{ui.esc(e['ticker'])}</span> "
+                            f"{ui.esc(e['title'])} <span class='aim-chips'>{ui.chip(e['vote'], 'good' if e['vote'] == 'Added' else 'bad')}"
+                            f"{ui.chip(e['year'])}</span></div>" for e in ex), unsafe_allow_html=True)
+        with st.expander("See the numbers"):
+            st.dataframe(pd.DataFrame(ts), hide_index=True, width="stretch", column_config=PCT)
+
+    st.subheader("Sectors")
+    st.dataframe(pd.DataFrame(trends.sector_stats(rows)), hide_index=True, width="stretch", column_config=PCT)
+    st.subheader("Most-used KPIs")
+    k = trends.common_kpis(rows)
+    if k:
+        st.dataframe(pd.DataFrame(k), hide_index=True, width="stretch")
+    else:
+        st.caption("No KPIs yet.")
+    st.subheader("Revisits")
+    rv = trends.revisits(pf, mode)
+    if pick and set(pick) != set(years):
+        rv = [r for r in rv if r["Period"] in pick]
+    if rv:
+        st.dataframe(pd.DataFrame(rv), hide_index=True, width="stretch")
+    else:
+        st.caption("No revisits in this period.")
+
+
+def page_trends():
+    ui.page_head("Trends", "What the club pitches, what gets voted in, and how that changes over time.", "Library")
+    pfs = list(db.portfolios())
+    view = st.segmented_control("Portfolios", ["Combined", "Side by side"] + pfs, default="Combined", key="tr_view")
+    c2, c3 = st.columns([1, 2])
+    view = view or "Combined"
+    mode = c2.selectbox("Group by", ["semester", "school"], key="tr_mode",
+                        format_func=lambda m: {"semester": "Semester (Fall / Spring)", "school": "School year (Aug–Jul)"}[m])
+    every = trends.pitches(None, "pitch", mode)
+    years = sorted({r["year"] for r in every}, key=trends.period_key)
+    pick = c3.multiselect("Periods", years, default=[], key=f"tr_years_{mode}", placeholder="All periods")
+    keep = lambda rs: [r for r in rs if not pick or r["year"] in pick]  # noqa: E731
+    if not every:
+        st.info("No pitches yet. Upload pitches to see trends.")
+        return
+    if view == "Combined":
+        trends_body(keep(every), None, mode, pick, years, "all")
+    elif view == "Side by side":
+        cols = st.columns(len(pfs))
+        for col, pf in zip(cols, pfs):
+            with col:
+                st.markdown(f"<h2 style='margin:12px 0 0;color:var(--mu-blue)'>{ui.esc(pf)}</h2>", unsafe_allow_html=True)
+                trends_body(keep([r for r in every if r["portfolio"] == pf]), pf, mode, pick, years, pf)
+    else:
+        trends_body(keep([r for r in every if r["portfolio"] == view]), view, mode, pick, years, view)
+
+
 # ================================================================== KPI REPORT
 def build_kpi_report(tickers: list[str], days: int) -> None:
     bar = st.progress(0.0, text="Starting…")
@@ -1336,6 +1474,6 @@ def footer():
 # One upload of the library per page run, however many changes it made (pushed even if the run ends in st.rerun).
 with db.deferred_push():
     {"Search": page_search, "Stock page": page_stock, "Upload a pitch": page_upload, "Bulk upload": page_bulk,
-     "KPI report": page_report, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
+     "KPI report": page_report, "Trends": page_trends, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
      "Settings": page_settings}[page]()
 footer()

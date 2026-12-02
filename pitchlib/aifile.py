@@ -318,12 +318,11 @@ def validate(raw, expect_ticker: str | None = None, expect_kind: str | None = No
                 kpis.append({"name": name, "description": _s(k.get("description")), "data_source": src,
                              "good_direction": gd or "up", "yahoo_metric": ym,
                              "check_note": "From the AI pitch file" + (f"; {note}" if status == "ok" else "")})
-            th = []
-            if key == "drivers":
-                from . import themes as _themes
-                th = _themes.norm(it.get("themes") or it.get("driver_types") or [])
-                if not th:
-                    th = _themes.classify(title, _s(it.get("detail")))
+            from . import themes as _themes
+            kind_ = "driver" if key == "drivers" else "risk"
+            th = _themes.norm(it.get("themes") or it.get("driver_types") or it.get("risk_types") or [], kind_)
+            if not th:
+                th = _themes.classify(title, _s(it.get("detail")), kind=kind_)
             items.append({"title": title, "detail": _s(it.get("detail")), "quote": _s(it.get("quote")),
                           "source_file": _s(it.get("source_file")), "location": _s(it.get("location")), "kpis": kpis,
                           "themes": th})
