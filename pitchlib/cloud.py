@@ -31,7 +31,15 @@ class CloudError(RuntimeError):
 
 
 def _url() -> str:
-    return os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    """The project's base URL. Accepts what people paste from the Supabase dashboard, including the
+    'RESTful endpoint' (https://xxx.supabase.co/rest/v1/) or a URL without https://."""
+    u = os.environ.get("SUPABASE_URL", "").strip().strip('"').strip("'")
+    if not u:
+        return ""
+    if "://" not in u:
+        u = "https://" + u
+    p = urllib.parse.urlsplit(u)
+    return f"{p.scheme}://{p.netloc}"
 
 
 def _key() -> str:
