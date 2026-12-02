@@ -151,6 +151,12 @@ def init() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(stocks)")}
         if "website" not in cols:  # added Dec 2026 for company logos
             c.execute("ALTER TABLE stocks ADD COLUMN website TEXT")
+        icols = {r[1] for r in c.execute("PRAGMA table_info(items)")}
+        if "themes" not in icols:  # added Dec 2026: driver types ("; "-joined names from pitchlib.themes)
+            c.execute("ALTER TABLE items ADD COLUMN themes TEXT")
+        from . import themes as _themes
+        for r in c.execute("SELECT id, title, detail FROM items WHERE themes IS NULL AND type='driver'").fetchall():
+            c.execute("UPDATE items SET themes=? WHERE id=?", (_themes.join(_themes.classify(r[1], r[2])), r[0]))
         for name, bench in DEFAULT_PORTFOLIOS:
             c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark) VALUES (?, ?)", (name, bench))
 
@@ -332,6 +338,7 @@ def documents(pitch_id: int) -> list[dict]:
 
 # ---------- items, KPIs, comps ----------
 def replace_extraction(pitch_id: int, ticker: str, items: list[dict], comps: list[dict]) -> None:
+    from . import themes as _themes
     """items: [{type, title, detail, quote, source_file, location, kpis:[...]}]"""
     with connect() as c:
         c.execute("DELETE FROM kpis WHERE item_id IN (SELECT id FROM items WHERE pitch_id=?)", (pitch_id,))
@@ -339,9 +346,11 @@ def replace_extraction(pitch_id: int, ticker: str, items: list[dict], comps: lis
         c.execute("DELETE FROM comps WHERE pitch_id=?", (pitch_id,))
         for it in items:
             cur = c.execute(
-                "INSERT INTO items(pitch_id, ticker, type, title, detail, quote, source_file, location, quote_verified) VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO items(pitch_id, ticker, type, title, detail, quote, source_file, location, quote_verified, themes) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (pitch_id, ticker, it["type"], it.get("title"), it.get("detail"), it.get("quote"), it.get("source_file"),
-                 it.get("location"), it.get("quote_verified")),
+                 it.get("location"), it.get("quote_verified"),
+                 (_themes.join(it.get("themes") or _themes.classify(it.get("title"), it.get("detail")))
+                  if it["type"] == "driver" else None)),
             )
             for k in it.get("kpis", []):
                 c.execute(
@@ -413,3 +422,47 @@ def reindex(pitch_id: int) -> None:
 def reindex_ticker(ticker: str) -> None:
     for p in pitches_for(ticker):
         reindex(p["id"])
+
+
+def set_item_themes(item_id: int, names: list[str]) -> None:
+    from . import themes as _themes
+    execute("UPDATE items SET themes=? WHERE id=?", (_themes.join(_themes.norm(names)), item_id))
+
+
+def theme_counts() -> dict[str, int]:
+    """How many stocks have at least one driver of each type."""
+    from . import themes as _themes
+    out: dict[str, set] = {}
+    for r in rows("SELECT ticker, themes FROM items WHERE type='driver' AND themes IS NOT NULL AND themes != ''"):
+        for n in _themes.split(r["themes"]):
+            out.setdefault(n, set()).add(r["ticker"])
+    return {n: len(v) for n, v in out.items()}
+
+
+def similar_stocks(ticker: str, limit: int = 12) -> list[dict]:
+    """Other stocks pitched with the same driver types, most types in common first.
+    [{ticker, name, added, shared:[types], drivers:[their driver titles of those types]}]"""
+    from . import themes as _themes
+    t = ticker.upper()
+    mine = set()
+    for r in rows("SELECT themes FROM items WHERE ticker=? AND type='driver'", (t,)):
+        mine.update(_themes.split(r["themes"]))
+    if not mine:
+        return []
+    by: dict[str, dict] = {}
+    for r in rows("""SELECT i.ticker, i.title, i.themes, s.name, s.website FROM items i JOIN stocks s ON s.ticker=i.ticker
+                     WHERE i.type='driver' AND i.ticker != ? AND i.themes IS NOT NULL AND i.themes != ''""", (t,)):
+        shared = mine.intersection(_themes.split(r["themes"]))
+        if not shared:
+            continue
+        d = by.setdefault(r["ticker"], {"ticker": r["ticker"], "name": r["name"], "website": r["website"],
+                                         "shared": set(), "drivers": []})
+        d["shared"].update(shared)
+        if r["title"] and r["title"] not in d["drivers"]:
+            d["drivers"].append(r["title"])
+    for d in by.values():
+        last = one("""SELECT added FROM pitches WHERE ticker=? AND kind='pitch'
+                      ORDER BY COALESCE(pitch_date, created_at) DESC LIMIT 1""", (d["ticker"],))
+        d["added"] = last["added"] if last else None
+        d["shared"] = sorted(d["shared"], key=_themes.NAMES.index)
+    return sorted(by.values(), key=lambda d: (-len(d["shared"]), d["ticker"]))[:limit]

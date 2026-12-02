@@ -29,7 +29,7 @@ try:
 except Exception:  # noqa: BLE001 - having no secrets file locally is normal
     pass
 
-from pitchlib import aifile, cloud, db, extract, ingest, market, report, search, ui  # noqa: E402
+from pitchlib import themes, aifile, cloud, db, extract, ingest, market, report, search, ui  # noqa: E402
 
 st.set_page_config(page_title="AIM Pitch Library", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 try:
@@ -64,7 +64,7 @@ def who() -> str:
 
 
 EDIT_PAGES = ["Upload a pitch", "Bulk upload", "Settings"]
-ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "Weekly report", "AI prompts", "Library",
+ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "KPI report", "AI prompts", "Library",
              "Activity", "Settings"]
 PAGES = [p_ for p_ in ALL_PAGES if is_editor() or p_ not in EDIT_PAGES]
 
@@ -192,7 +192,7 @@ def fmt_price(v, cur=None):
 
 
 ui.inject()
-SHORT = {"Upload a pitch": "Upload", "Weekly report": "Report"}
+SHORT = {"Upload a pitch": "Upload"}
 AUTO_PF = "From the AI file"
 
 
@@ -325,11 +325,23 @@ def page_search():
     q = st.text_input("Search", placeholder="e.g. NVDA, semiconductors, Healthcare, pricing power",
                       label_visibility="collapsed", icon=":material/search:")
     sectors = sorted({s["sector"] for s in db.all_stocks() if s.get("sector")})
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     pf = c1.selectbox("Portfolio", ["All"] + list(db.portfolios()))
     sec = c2.selectbox("Sector", ["All"] + sectors)
     kind = c3.selectbox("Type", ["All", "pitch", "revisit"], format_func=lambda k: {"pitch": "Pitches", "revisit": "Revisits"}.get(k, k))
-    res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind)
+    added = c4.selectbox("Added?", ["All", "Yes", "No"], help="Added = the stock's latest pitch was voted into a portfolio.",
+                         format_func=lambda k: {"Yes": "Added", "No": "Not added"}.get(k, k))
+    counts = db.theme_counts()
+    th = st.multiselect("Driver type", [n for n in themes.NAMES if counts.get(n)],
+                        format_func=lambda n: f"{n} ({counts.get(n, 0)})",
+                        placeholder="Driver type: store growth, macro tailwind, mispricing, new contracts, revenue mix…",
+                        label_visibility="collapsed")
+    res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind,
+                        th or None, None if added == "All" else added)
+    pthemes: dict[int, list[str]] = {}
+    for r_ in db.rows("SELECT pitch_id, themes FROM items WHERE type='driver' AND themes IS NOT NULL AND themes != ''"):
+        pthemes.setdefault(r_["pitch_id"], [])
+        pthemes[r_["pitch_id"]] += [x for x in themes.split(r_["themes"]) if x not in pthemes[r_["pitch_id"]]]
     st.markdown(f'<div class="aim-meta" style="margin:8px 0"><span><b>{len(res)}</b> matching '
                 f'pitch{"es" if len(res) != 1 else ""}{" · most relevant first" if q else ""}</span></div>',
                 unsafe_allow_html=True)
@@ -355,9 +367,13 @@ def page_search():
                 snip = f'<div class="aim-snip">{safe}</div>'
             elif r["exec_summary"]:
                 snip = f'<div class="aim-snip">{ui.esc(r["exec_summary"][:300])}{"…" if len(r["exec_summary"]) > 300 else ""}</div>'
+            pt = pthemes.get(r["pitch_id"], [])
+            pt = [x for x in pt if x in th] + [x for x in pt if x not in th]
+            tchips = (f'<div class="aim-chips" style="margin-top:6px">'
+                      + "".join(ui.chip(x, "accent" if x in th else "") for x in pt[:5]) + "</div>") if pt else ""
             a.markdown(f'<div class="aim-title">{ui.logo_img(c_logo(r["ticker"], r.get("website")), small=True)}<span class="aim-tk">{ui.esc(r["ticker"])}</span>'
                        f'<span>{ui.esc(r["name"] or "")}</span><span class="aim-chips">{chips}</span></div>'
-                       f'<div class="aim-meta">{"".join(meta)}</div>{snip}', unsafe_allow_html=True)
+                       f'<div class="aim-meta">{"".join(meta)}</div>{snip}{tchips}', unsafe_allow_html=True)
             with b:
                 open_button(r["ticker"], key=f"s_open_{i}", label="Open")
 
@@ -454,8 +470,18 @@ def show_items(p, s):
         st.subheader(title)
         for it in [i for i in items if i["type"] == typ]:
             with st.container(border=True):
-                st.markdown(f"**{it['title']}**")
+                th = themes.split(it.get("themes")) if typ == "driver" else []
+                st.markdown(f"**{ui.esc(it['title'])}** " + "".join(ui.chip(x, "accent") for x in th),
+                            unsafe_allow_html=True)
                 st.write(it["detail"])
+                if typ == "driver" and is_editor():
+                    with st.popover("Driver type", icon=":material/sell:"):
+                        new = st.multiselect("Driver type", themes.NAMES, default=th, key=f"th_{it['id']}",
+                                             max_selections=3)
+                        if st.button("Save", key=f"thsave_{it['id']}"):
+                            db.set_item_themes(it["id"], new)
+                            db.log(who(), "set driver type", s["ticker"], f"{it['title']}: {', '.join(new) or 'none'}")
+                            st.rerun()
                 cite = f"{it['source_file']}, {it['location']}"
                 if it["quote"]:
                     badge = "✅ quote found in source" if it["quote_verified"] else "⚠️ quote not found word-for-word; check the source"
@@ -751,7 +777,7 @@ def page_stock():
                 st.rerun()
 
     tabs = st.tabs(["Episode (now)", "Pitch details", "Drivers, risks & KPIs", "Original documents",
-                    f"Revisits ({len(revisits)})", "Peers"])
+                    f"Revisits ({len(revisits)})", "Peers", "Similar theses"])
     with tabs[0]:
         episode(s, all_p)
 
@@ -793,6 +819,35 @@ def page_stock():
                     show_items(r, s)
     with tabs[5]:
         peers_section(s)
+    with tabs[6]:
+        similar_section(s)
+
+
+def similar_section(s):
+    """Other stocks pitched with the same driver types (store growth, macro tailwind, mispricing, ...)."""
+    t = s["ticker"]
+    mine = []
+    for r in db.rows("SELECT themes FROM items WHERE ticker=? AND type='driver'", (t,)):
+        mine += [x for x in themes.split(r["themes"]) if x not in mine]
+    if not mine:
+        st.info("This stock's drivers have no driver types yet. Import its AI pitch file, or set the types on the "
+                "**Drivers, risks & KPIs** tab.")
+        return
+    st.markdown("This stock's driver types: " + " ".join(ui.chip(x, "accent") for x in mine), unsafe_allow_html=True)
+    sim = db.similar_stocks(t)
+    st.caption("Other pitched stocks with drivers of the same types, most in common first. "
+               "Find more on **Search** with the Driver type filter.")
+    if not sim:
+        st.caption("No other pitched stock shares these driver types yet.")
+    for i, d in enumerate(sim):
+        with st.container(border=True):
+            a, b = st.columns([6, 1], vertical_alignment="top")
+            a.markdown(f'<div class="aim-title">{ui.logo_img(c_logo(d["ticker"], d.get("website")), small=True)}'
+                       f'<span class="aim-tk">{ui.esc(d["ticker"])}</span><span>{ui.esc(d["name"] or "")}</span>'
+                       f'<span class="aim-chips">{ui.added_chip(d["added"])}{"".join(ui.chip(x, "accent") for x in d["shared"])}</span></div>'
+                       f'<div class="aim-snip">Drivers: {ui.esc("; ".join(d["drivers"][:4]))}</div>', unsafe_allow_html=True)
+            with b:
+                open_button(d["ticker"], key=f"sim_{t}_{i}", label="Open")
 
 
 # ================================================================== UPLOAD (single)
@@ -1092,79 +1147,59 @@ def page_settings():
         st.success("Done.")
 
 
-# ================================================================== WEEKLY REPORT
+# ================================================================== KPI REPORT
+def build_kpi_report(tickers: list[str], days: int) -> None:
+    bar = st.progress(0.0, text="Starting…")
+
+    def tick(i, n, t):
+        bar.progress(i / max(n, 1), text=f"{t}: drivers, KPIs and news ({i + 1} of {n})" if t else "Done")
+
+    with db.deferred_push():
+        pack = report.gather(tickers, days, progress=tick)
+        rid = report.save_draft(pack, who())
+        db.log(who(), "built KPI report", None, f"report {rid}: {len(tickers)} stocks, "
+               f"{sum(len(x['news']) for x in pack['stocks'])} headlines")
+    bar.empty()
+
+
 def page_report():
-    st.header("Weekly KPI news report")
-    st.caption("This week's news for each holding, checked against its KPIs. The summary is written in your own "
-               "chatbot (no API key), like the AI pitch file. Headlines and links always come from the news pack.")
+    ui.page_head("KPI tracking report",
+                 "One button: every stock the fund <b>added</b>, its growth drivers and risks, the KPIs that track "
+                 "them, and recent news on each KPI, as a PDF.", "Portfolio")
+    hold = [h["ticker"] for h in report.holdings()]
     if is_editor():
-        with st.expander("1. Gather this week's news", expanded=True):
-            hold = [h["ticker"] for h in report.holdings()]
-            everything = [x["ticker"] for x in db.all_stocks()]
-            pick = st.multiselect("Stocks (default: holdings, i.e. latest pitch Added = Yes)", everything,
-                                  default=[t for t in hold if t in everything])
-            days = st.slider("News from the last N days", 3, 14, 7)
-            if st.button("Gather news", type="primary", disabled=not pick):
-                with st.spinner(f"Collecting headlines for {len(pick)} stock(s)…"):
-                    pack = report.gather(pick, days)
-                rid = report.save_draft(pack, who())
-                db.log(who(), "gathered weekly news", None, f"report {rid}: {len(pick)} stocks, "
-                       f"{sum(len(x['news']) for x in pack['stocks'])} headlines")
+        with st.container(border=True):
+            st.markdown(f"**{len(hold)} added stock(s):** " + (", ".join(hold) if hold else "none yet. "
+                        "A stock counts once its latest pitch vote is Added = Yes."))
+            with st.expander("Options"):
+                everything = [x["ticker"] for x in db.all_stocks()]
+                pick = st.multiselect("Stocks (default: added stocks only)", everything,
+                                      default=[t for t in hold if t in everything], key="rep_pick")
+                days = st.slider("News from the last N days", 3, 30, 14, key="rep_days")
+            pick = st.session_state.get("rep_pick", hold)
+            days = st.session_state.get("rep_days", 14)
+            if st.button(f"Build KPI report ({len(pick)} stocks)", type="primary", disabled=not pick):
+                build_kpi_report(pick, days)
                 st.rerun()
+            st.caption("Takes about 5 to 10 seconds per stock. News comes from Google News and Yahoo Finance; "
+                       "no API key is needed.")
     r = report.latest()
     if not r or not r["pack"]:
-        st.info("No report yet." + (" Gather news above to start one." if is_editor() else ""))
+        st.info("No report yet." + (" Press Build KPI report to make the first one." if is_editor()
+                                    else " An editor can build one."))
         return
     pack = r["pack"]
     n_news = sum(len(x["news"]) for x in pack["stocks"])
-    st.subheader(f"Latest: week of {r['week_of']}")
-    st.caption(f"Started by {r['created_by']} · {len(pack['stocks'])} stocks · {n_news} headlines · "
-               + ("AI summary uploaded" if r["summary"] else "no AI summary yet"))
-    if is_editor():
-        with st.expander("2. Summarize in your chatbot", expanded=not r["summary"]):
-            st.markdown("Copy the text below (prompt + news pack) into a new chat in any chatbot, send it, and "
-                        "upload the JSON reply in step 3.")
-            txt = report.prompt_with_pack(pack)
-            st.download_button("Download prompt + news pack (.txt)", txt.encode(), file_name=f"AIM_report_prompt_{r['week_of']}.txt")
-            st.code(txt, language=None, height=300)
-        with st.expander("3. Upload the chatbot's reply", expanded=not r["summary"]):
-            up = st.file_uploader("Reply file (.json or .txt)", type=["json", "txt"], key=f"rep_up_{r['id']}")
-            pasted = st.text_area("…or paste the reply here", key=f"rep_txt_{r['id']}", height=150)
-            text = aifile.decode(up.getvalue()) if up else pasted
-            if st.button("Check and save summary", disabled=not text.strip()):
-                out, errs, wrn = report.read_summary(text, pack)
-                show_result(errs, wrn)
-                if out:
-                    db.execute("UPDATE reports SET summary_json=?, path=NULL WHERE id=?", (json.dumps(out), r["id"]))
-                    db.log(who(), "uploaded weekly summary", None, f"report {r['id']}")
-                    st.success("Summary saved.")
-                    st.button("Show the report")
-    st.subheader("Report")
-    if r["summary"] and r["summary"].get("overview"):
-        st.info(r["summary"]["overview"])
-    icon = {"supports": "🟢", "challenges": "🔴", "neutral": "⚪"}
-    for s_ in pack["stocks"]:
-        ss = (r["summary"] or {}).get("stocks", {}).get(s_["ticker"])
-        with st.expander(f"{s_['ticker']} · {s_['name']} · {len(s_['news'])} headline(s)"):
-            news = {x["id"]: x for x in s_["news"]}
-            if ss:
-                st.write(ss["summary"])
-                for it in ss["items"]:
-                    x = news[it["id"]]
-                    st.markdown(f"{icon[it['flag']]} **{it['kpi']}**: {it['why']}  \n"
-                                f"<small>[{x['title']}]({x.get('url') or '#'}) · {x.get('publisher') or ''} · {x.get('date') or ''}</small>",
-                                unsafe_allow_html=True)
-            else:
-                for x in s_["news"]:
-                    st.markdown(f"- [{x['title']}]({x.get('url') or '#'}) · {x.get('publisher') or ''} · {x.get('date') or ''}")
-                if not s_["news"]:
-                    st.caption("No news found.")
+    n_kpi = sum(len(x["kpis"]) for x in pack["stocks"])
+    st.subheader(f"Latest report: {r['week_of']}")
+    st.caption(f"Built by {r['created_by']} · {len(pack['stocks'])} stocks · {n_kpi} KPIs · {n_news} headlines · "
+               + ("AI flags added" if r["summary"] else "no AI flags (optional)"))
     pdf = c_report_pdf(r["id"], r["path"], r["pack_json"], r["summary_json"])
     a, b = st.columns(2)
     a.download_button("Download PDF", pdf, file_name=f"AIM_KPI_report_{r['week_of']}.pdf", mime="application/pdf",
-                      type="primary")
+                      type="primary", width="stretch")
     if is_editor():
-        with b.popover("Email the report"):
+        with b.popover("Email the report", width="stretch"):
             if not report.email_ready():
                 st.caption("Email isn't set up. Add SMTP_USER and SMTP_PASSWORD (the club Gmail and its app password) "
                            "to the app's secrets.")
@@ -1181,17 +1216,84 @@ def page_report():
                             st.error(f"Sending failed: {e}")
                         else:
                             db.execute("UPDATE reports SET emailed_to=? WHERE id=?", (", ".join(rcpt), r["id"]))
-                            db.log(who(), "emailed weekly report", None, f"report {r['id']} to {len(rcpt)} recipient(s)")
+                            db.log(who(), "emailed KPI report", None, f"report {r['id']} to {len(rcpt)} recipient(s)")
                             st.success(f"Sent to {len(rcpt)} recipient(s).")
     if r.get("emailed_to"):
         st.caption(f"Emailed to: {r['emailed_to']}")
+
+    if is_editor():
+        with st.expander("Optional: add AI flags (supports / challenges) with your own chatbot"):
+            st.markdown("Without AI the report matches news to KPIs by key words, but can't say whether the news is "
+                        "good or bad for the thesis. To add that: copy the text below into any chatbot, then upload "
+                        "its JSON reply. The PDF is rebuilt with the flags.")
+            txt = report.prompt_with_pack(pack)
+            st.download_button("Download prompt + news pack (.txt)", txt.encode(),
+                               file_name=f"AIM_report_prompt_{r['week_of']}.txt")
+            st.code(txt, language=None, height=240)
+            up = st.file_uploader("Chatbot reply (.json or .txt)", type=["json", "txt"], key=f"rep_up_{r['id']}")
+            pasted = st.text_area("…or paste the reply here", key=f"rep_txt_{r['id']}", height=120)
+            text = aifile.decode(up.getvalue()) if up else pasted
+            if st.button("Check and add flags", disabled=not text.strip()):
+                out, errs, wrn = report.read_summary(text, pack)
+                show_result(errs, wrn)
+                if out:
+                    db.execute("UPDATE reports SET summary_json=?, path=NULL WHERE id=?", (json.dumps(out), r["id"]))
+                    db.log(who(), "added AI flags to KPI report", None, f"report {r['id']}")
+                    st.success("Flags added.")
+                    st.button("Show the report")
+
+    if r["summary"] and r["summary"].get("overview"):
+        st.info(r["summary"]["overview"])
+    icon = {"supports": "🟢", "challenges": "🔴", "neutral": "⚪"}
+    for s_ in pack["stocks"]:
+        ss = (r["summary"] or {}).get("stocks", {}).get(s_["ticker"]) or {}
+        flags = {it["id"]: it for it in ss.get("items", [])}
+        news = {x["id"]: x for x in s_["news"]}
+        with_news = sum(1 for k in s_["kpis"] if k.get("news"))
+        with st.expander(f"{s_['ticker']} · {s_['name']} · {len(s_['kpis'])} KPIs, {with_news} with news"):
+            if ss.get("summary"):
+                st.write(ss["summary"])
+
+            def line(x):
+                f = flags.get(x["id"])
+                pre = f"{icon[f['flag']]} {ui.esc(f['why'])}<br>" if f else ""
+                return (f"<div style='margin:2px 0 6px 18px;font-size:14px'>{pre}<a href='{ui.esc(x.get('url') or '#')}' "
+                        f"target='_blank'>{ui.esc(x['title'])}</a> <span style='color:var(--muted);font-size:12px'>"
+                        f"{ui.esc(x.get('publisher') or '')} · {ui.esc(x.get('date') or '')}</span></div>")
+
+            used = set()
+            groups: dict = {}
+            for k in s_["kpis"]:
+                groups.setdefault((k.get("type") or "", k.get("item") or ""), []).append(k)
+            for (typ, item), ks in sorted(groups.items(), key=lambda g: (g[0][0] != "driver", g[0][0])):
+                html = [f"<div class='aim-eyebrow' style='margin-top:10px'>{'Growth driver' if typ == 'driver' else 'Risk'}</div>"
+                        f"<div style='font-weight:600'>{ui.esc(item)}</div>"]
+                for k in ks:
+                    meta = " · ".join(b for b in [f"good if {k['good_if']}" if k.get("good_if") else "",
+                                                  f"now {k['value']}" if k.get("value") else ""] if b)
+                    html.append(f"<div style='margin:6px 0 2px 8px'><b style='color:var(--mu-blue)'>{ui.esc(k['kpi'])}</b>"
+                                f" <span style='color:var(--muted);font-size:12px'>{ui.esc(meta)}</span></div>")
+                    ids = [i for i in (k.get("news") or []) if i in news]
+                    if not ids:
+                        html.append("<div style='margin:0 0 4px 18px;color:var(--muted);font-size:13px'>No news on this KPI.</div>")
+                    for i in ids[:6]:
+                        html.append(line(news[i]))
+                        used.add(i)
+                st.markdown("".join(html), unsafe_allow_html=True)
+            rest = [x for x in s_["news"] if x["id"] not in used]
+            if rest:
+                st.markdown("<div class='aim-eyebrow' style='margin-top:10px'>Other company news</div>"
+                            + "".join(line(x) for x in rest[:10]), unsafe_allow_html=True)
+            if not s_["news"]:
+                st.caption("No news found.")
+
     past = report.all_reports()[1:]
     if past:
         st.subheader("Earlier reports")
         for p_ in past:
             c1, c2 = st.columns([4, 1])
-            c1.write(f"Week of {p_['week_of']} · by {p_['created_by']} · "
-                     + ("with AI summary" if p_["summary"] else "headlines only")
+            c1.write(f"{p_['week_of']} · by {p_['created_by']} · "
+                     + ("with AI flags" if p_["summary"] else "key-word matched")
                      + (f" · emailed to {p_['emailed_to']}" if p_.get("emailed_to") else ""))
             if p_["pack"]:
                 c2.download_button("PDF", c_report_pdf(p_["id"], p_["path"], p_["pack_json"], p_["summary_json"]),
@@ -1234,6 +1336,6 @@ def footer():
 # One upload of the library per page run, however many changes it made (pushed even if the run ends in st.rerun).
 with db.deferred_push():
     {"Search": page_search, "Stock page": page_stock, "Upload a pitch": page_upload, "Bulk upload": page_bulk,
-     "Weekly report": page_report, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
+     "KPI report": page_report, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
      "Settings": page_settings}[page]()
 footer()

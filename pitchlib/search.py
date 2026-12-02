@@ -17,7 +17,10 @@ def _fts_query(q: str, mode: str) -> str:
     return f" {mode} ".join(terms)
 
 
-def search(q: str, portfolio: str | None = None, sector: str | None = None, kind: str | None = None) -> list[dict]:
+def search(q: str, portfolio: str | None = None, sector: str | None = None, kind: str | None = None,
+           themes: list[str] | None = None, added: str | None = None) -> list[dict]:
+    """themes: only pitches with a driver of any of these types. added: 'Yes' = stocks whose latest pitch was
+    added to a portfolio, 'No' = the rest."""
     q = (q or "").strip()
     filters, params = [], []
     if portfolio:
@@ -26,6 +29,14 @@ def search(q: str, portfolio: str | None = None, sector: str | None = None, kind
         filters.append("s.sector = ?"); params.append(sector)
     if kind:
         filters.append("p.kind = ?"); params.append(kind)
+    if added in ("Yes", "No"):  # the stock's status: its latest original pitch was added (or not)
+        filters.append(("" if added == "Yes" else "NOT ") + """EXISTS (SELECT 1 FROM pitches q WHERE q.ticker = p.ticker
+            AND q.kind = 'pitch' AND q.added = 'Yes' AND q.id = (SELECT id FROM pitches r WHERE r.ticker = p.ticker
+            AND r.kind = 'pitch' ORDER BY COALESCE(r.pitch_date, r.created_at) DESC LIMIT 1))""")
+    if themes:
+        filters.append("p.id IN (SELECT pitch_id FROM items WHERE type='driver' AND ("
+                       + " OR ".join("('; ' || themes || '; ') LIKE ?" for _ in themes) + "))")
+        params.extend(f"%; {t}; %" for t in themes)
     where = (" AND " + " AND ".join(filters)) if filters else ""
 
     base = """SELECT p.id AS pitch_id, p.ticker, p.kind, p.portfolio, p.pitch_date, p.recommendation, p.price_target,

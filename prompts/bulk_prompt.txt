@@ -33,6 +33,8 @@ RULES FOR EVERY ENTRY
    in "data_source" (e.g. "10-Q segment revenue table", "Yahoo Finance"). Vague ideas like "brand strength" are not KPIs
    unless tied to a number the company or a free source reports.
 6. "good_direction" is "up", "down" or "stable": which way is good for the thesis.
+6b. Each growth driver gets "themes": 1 to 2 driver types from this list, written exactly as shown, that best
+    describe it: "Store / unit growth", "Same-store sales / demand recovery", "Macro tailwind", "Mispricing / valuation gap", "New contracts / customers", "Revenue mix shift", "Margin expansion", "New products / innovation", "Market share gains", "Pricing power", "M&A / corporate action", "Capital returns / balance sheet", "Geographic expansion", "Secular industry trend", "Turnaround / new management".
 7. "yahoo_metric": if Yahoo Finance measures the KPI directly, use one of these keys, otherwise "none":
    share_price, revenue_ttm, revenue_growth_yoy, earnings_growth_yoy, gross_margin, operating_margin, ebitda_margin,
    net_margin, roe, eps_ttm, forward_eps, free_cash_flow, total_debt, debt_to_equity, trailing_pe, forward_pe,
@@ -83,6 +85,7 @@ FORMAT OF ONE ENTRY (replace the example values; keep every key; "format" stays 
       "quote": "Exact words copied from the file.",
       "source_file": "ZBRA_writeup.pdf",
       "location": "PAGE 4",
+      "themes": ["Revenue mix shift"],
       "kpis": [
         {"name": "Segment revenue growth", "description": "What the number shows", "data_source": "10-Q segment table", "good_direction": "up", "yahoo_metric": "none"}
       ]

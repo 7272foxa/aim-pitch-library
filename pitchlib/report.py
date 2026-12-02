@@ -28,24 +28,70 @@ _SUFFIXES = re.compile(r"[,.]?\s+(inc|incorporated|corp|corporation|co|company|l
 
 # ---------------------------------------------------------------- which stocks
 def holdings() -> list[dict]:
-    """Stocks whose most recent original pitch was added to a portfolio (Added = Yes)."""
+    """Stocks whose most recent original pitch was added (Added = Yes) and not dropped by a later revisit (Kept = No)."""
     return db.rows(
         """SELECT s.ticker, s.name, p.portfolio FROM stocks s
            JOIN pitches p ON p.ticker = s.ticker AND p.kind = 'pitch'
            WHERE p.id = (SELECT id FROM pitches q WHERE q.ticker = s.ticker AND q.kind = 'pitch'
                          ORDER BY COALESCE(q.pitch_date, q.created_at) DESC LIMIT 1)
              AND p.added = 'Yes'
+             AND NOT EXISTS (SELECT 1 FROM pitches r WHERE r.ticker = s.ticker AND r.kind = 'revisit' AND r.added = 'No'
+                             AND COALESCE(r.pitch_date, r.created_at) >= COALESCE(p.pitch_date, p.created_at))
            ORDER BY s.ticker""")
 
 
 def kpis_for(ticker: str) -> list[dict]:
-    return db.rows(
-        """SELECT i.type, i.title AS item, k.name AS kpi, k.good_direction AS good_if, k.data_source AS source
-           FROM kpis k JOIN items i ON i.id = k.item_id WHERE k.ticker = ? ORDER BY i.type, i.id, k.id""",
+    """The stock's KPIs with the driver/risk each one tracks (latest version of each KPI name)."""
+    rows = db.rows(
+        """SELECT i.type, i.title AS item, k.name AS kpi, k.good_direction AS good_if, k.data_source AS source,
+                  k.yahoo_metric, k.description
+           FROM kpis k JOIN items i ON i.id = k.item_id JOIN pitches p ON p.id = i.pitch_id
+           WHERE k.ticker = ? ORDER BY COALESCE(p.pitch_date, p.created_at) DESC, i.type, i.id, k.id""",
         (ticker.upper(),))
+    seen, out = set(), []
+    for r in rows:
+        key = (r["kpi"] or "").strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
 
 
-# ---------------------------------------------------------------- news
+# words that say nothing about which KPI a headline is about
+_STOP = set("""a an the and or of for to in on at by with from per vs versus its it is are be as this that than into over
+under up down new total net non annual quarterly quarter year yoy qoq ttm growth rate ratio level levels number
+percent share shares company company's business segment metric metrics data trend trends change changes key
+average avg based adjusted gaap using use current""".split())
+
+
+def _terms(*texts: str) -> list[str]:
+    words = []
+    for t in texts:
+        for w in re.findall(r"[A-Za-z][A-Za-z&\-]+", t or ""):
+            lw = w.lower().strip("-")
+            if len(lw) >= 3 and lw not in _STOP and lw not in words:
+                words.append(lw)
+    return words
+
+
+def _stem(w: str) -> str:
+    for suf in ("ings", "ing", "ions", "ion", "ers", "es", "ed", "s"):
+        if w.endswith(suf) and len(w) - len(suf) >= 4:
+            return w[: -len(suf)]
+    return w
+
+
+def _hits(title: str, terms: list[str]) -> int:
+    """How many of the terms the title mentions (crude stemming: 'openings' matches 'opens')."""
+    t = (title or "").lower()
+    return sum(1 for w in terms if re.search(rf"\b{re.escape(_stem(w.split('-')[0]))}", t))
+
+
+def _matches(title: str, terms: list[str]) -> bool:
+    """A headline is about a KPI if it names its key words: the only one, or at least two of them."""
+    return bool(terms) and _hits(title, terms) >= min(2, len(terms))
+
+
 def _short_name(name: str | None) -> str:
     n = (name or "").strip()
     for _ in range(2):
@@ -81,31 +127,76 @@ def google_news(query: str, days: int = 7, n: int = 10) -> list[dict]:
     return out
 
 
-def gather(tickers: list[str], days: int = 7) -> dict:
-    """The news pack: per stock, its drivers/risks/KPIs and this week's headlines with ids."""
+def gather(tickers: list[str], days: int = 7, per_kpi_search: bool = True, max_kpi_searches: int = 8,
+           progress=None) -> dict:
+    """The KPI news pack. For each stock: its drivers/risks and KPIs, the KPI's current value when Yahoo measures
+    it, and recent headlines. Headlines come from Yahoo Finance and Google News (company search, plus one search
+    per KPI combining the company name with the KPI's key words). Each headline is matched to the KPIs whose
+    key words it mentions; the rest are listed as other company news."""
     today = dt.date.today()
     since = (today - dt.timedelta(days=days)).isoformat()
     stocks = []
-    for t in tickers:
+    for n_done, t in enumerate(tickers):
+        if progress:
+            progress(n_done, len(tickers), t)
         s = db.stock(t) or {"ticker": t}
+        try:
+            tk = market._yf().Ticker(t)
+        except Exception:  # noqa: BLE001
+            tk = None
         name = _short_name(s.get("name")) or t
-        items = []
+        q_company = f'"{name}"' if name != t else t
+        kpis = kpis_for(t)
+        news = []
         for x in market.news(t, n=15):
             if not x.get("date") or x["date"] >= since:
-                items.append(dict(x, via="Yahoo Finance"))
-        q = f'"{name}"' if name != t else t
-        items += google_news(q, days=days)
-        seen, uniq = set(), []
-        for x in items:
-            k = re.sub(r"\W+", " ", (x.get("title") or "").lower()).strip()
-            if k and k not in seen:
-                seen.add(k)
-                uniq.append(x)
-        uniq.sort(key=lambda x: x.get("date") or "", reverse=True)
-        for i, x in enumerate(uniq[:15], start=1):
+                news.append(dict(x, via="Yahoo Finance", found_for=None))
+        news += [dict(x, found_for=None) for x in google_news(q_company, days=days, n=12)]
+        for j, k in enumerate(kpis):
+            k["terms"] = _terms(k["kpi"])[:4] or _terms(k["item"])[:3]
+            k["item_terms"] = _terms(k["item"])[:5]
+            k["value"] = None
+            if k.get("yahoo_metric") and k["yahoo_metric"] != "none":
+                try:
+                    v, _err = market.measure(t, k["yahoo_metric"], tk=tk)
+                except Exception:  # noqa: BLE001
+                    v = None
+                k["value"] = v
+            if per_kpi_search and j < max_kpi_searches and k["terms"]:
+                for x in google_news(f'{q_company} {" ".join(k["terms"][:3])}', days=days, n=5):
+                    news.append(dict(x, found_for=j))
+        # de-duplicate (keep the KPI search's tag if any copy had one)
+        by_title: dict[str, dict] = {}
+        for x in news:
+            key = re.sub(r"\W+", " ", (x.get("title") or "").lower()).strip()
+            if not key:
+                continue
+            if key in by_title:
+                if by_title[key].get("found_for") is None and x.get("found_for") is not None:
+                    by_title[key]["found_for"] = x["found_for"]
+            else:
+                by_title[key] = x
+        uniq = sorted(by_title.values(), key=lambda x: x.get("date") or "", reverse=True)[:30]
+        for i, x in enumerate(uniq, start=1):
             x["id"] = f"{t}-{i}"
-        stocks.append({"ticker": t, "name": s.get("name") or t, "kpis": kpis_for(t), "news": uniq[:15]})
-    return {"week_of": today.isoformat(), "days": days, "stocks": stocks}
+        # match headlines to KPIs: the KPI search that found it, plus any KPI whose key words it mentions
+        for k in kpis:
+            k["news"] = []
+        for x in uniq:
+            matched = set()
+            if x.get("found_for") is not None:
+                matched.add(x["found_for"])
+            for j, k in enumerate(kpis):
+                if _matches(x["title"], k["terms"]) or _hits(x["title"], k["item_terms"]) >= 2:
+                    matched.add(j)
+            x["kpis"] = sorted(matched)
+            for j in matched:
+                kpis[j]["news"].append(x["id"])
+            x.pop("found_for", None)
+        stocks.append({"ticker": t, "name": s.get("name") or t, "kpis": kpis, "news": uniq})
+    if progress:
+        progress(len(tickers), len(tickers), "")
+    return {"week_of": today.isoformat(), "days": days, "stocks": stocks, "kind": "kpi"}
 
 
 def pack_text(pack: dict) -> str:
@@ -114,9 +205,10 @@ def pack_text(pack: dict) -> str:
     for s in pack["stocks"]:
         lines.append(f"=== {s['ticker']} ({s['name']}) ===")
         if s["kpis"]:
-            lines.append("KPIs (type | driver or risk | KPI | good if | source):")
+            lines.append("KPIs (type | driver or risk | KPI | good if | source | current value | headline ids matched):")
             for k in s["kpis"]:
-                lines.append(f"- {k['type']} | {k['item']} | {k['kpi']} | {k['good_if']} | {k['source']}")
+                lines.append(f"- {k['type']} | {k['item']} | {k['kpi']} | {k['good_if']} | {k['source']} | "
+                             f"{k.get('value') or 'n/a'} | {', '.join(k.get('news') or []) or 'none'}")
         else:
             lines.append("KPIs: none recorded yet (judge against the stock's general thesis)")
         lines.append("Headlines (id | date | publisher | title | link):")
@@ -185,7 +277,13 @@ def _latin(s) -> str:
     return s.encode("latin-1", "replace").decode("latin-1")
 
 
+BLUE, GOLD, GREY = (0, 51, 102), (201, 151, 0), (90, 90, 90)
+FLAG_COLORS = {"supports": (20, 120, 60), "challenges": (180, 30, 30), "neutral": (90, 90, 90)}
+
+
 def build_pdf(pack: dict, summary: dict | None) -> bytes:
+    """The report, laid out stock by stock: each driver or risk, the KPIs that track it (current value where
+    Yahoo measures it), and the headlines matched to each KPI with links. Unmatched headlines come last."""
     from fpdf import FPDF
 
     pdf = FPDF(format="Letter")
@@ -194,59 +292,130 @@ def build_pdf(pack: dict, summary: dict | None) -> bytes:
     pdf.add_page()
     w = pdf.epw
 
-    def para(text, size=10, style="", color=(0, 0, 0), h=5):
+    def para(text, size=10, style="", color=(0, 0, 0), h=5, indent=0):
         pdf.set_font("Helvetica", style, size)
         pdf.set_text_color(*color)
-        pdf.multi_cell(w, h, _latin(text), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_x(pdf.l_margin + indent)
+        pdf.multi_cell(w - indent, h, _latin(text), new_x="LMARGIN", new_y="NEXT")
 
-    para("AIM Pitch Library: Weekly KPI News Report", 16, "B", h=8)
-    para(f"Week of {pack['week_of']} - news from the last {pack['days']} days - {len(pack['stocks'])} stocks", 9,
-         color=(90, 90, 90))
+    def link(url, indent=0):
+        if url:
+            pdf.set_font("Helvetica", "U", 7)
+            pdf.set_text_color(30, 70, 160)
+            pdf.set_x(pdf.l_margin + indent)
+            pdf.multi_cell(w - indent, 3.5, _latin(url[:140]), link=url, new_x="LMARGIN", new_y="NEXT")
+
+    def rule(color=(200, 200, 200), width=0.2):
+        pdf.set_draw_color(*color)
+        pdf.set_line_width(width)
+        pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + w, pdf.get_y())
+        pdf.set_line_width(0.2)
+
+    def headline(x, flag_item=None, indent=0):
+        if flag_item:
+            para(f"[{flag_item['flag'].upper()}] {flag_item['why']}", 8.5, "B", FLAG_COLORS[flag_item["flag"]],
+                 h=4.2, indent=indent)
+        para(f"- {x['title']}  ({x.get('publisher') or x.get('via') or ''}, {x.get('date') or ''})", 8.5, "",
+             (40, 40, 40), h=4.2, indent=indent)
+        link(x.get("url"), indent + 2)
+
+    # cover
+    para("AIM Pitch Library", 9, "B", GOLD, h=5)
+    para("KPI Tracking Report", 20, "B", BLUE, h=10)
+    n_kpi = sum(len(s["kpis"]) for s in pack["stocks"])
+    para(f"Week of {pack['week_of']}  |  news from the last {pack['days']} days  |  "
+         f"{len(pack['stocks'])} stocks in the portfolio  |  {n_kpi} KPIs tracked", 9, color=GREY)
+    pdf.ln(1)
+    rule(GOLD, 0.8)
     pdf.ln(3)
     if summary and summary.get("overview"):
-        para("Overview", 12, "B", h=6)
-        para(summary["overview"])
-        pdf.ln(2)
-    colors = {"supports": (20, 120, 60), "challenges": (180, 30, 30), "neutral": (90, 90, 90)}
+        para("Overview", 12, "B", BLUE, h=6)
+        para(summary["overview"], 10)
+        pdf.ln(3)
+
+    # contents table
+    para("At a glance", 12, "B", BLUE, h=6)
+    cols = [24, 70, 18, 30, 37]
+    heads = ["Ticker", "Company", "KPIs", "KPIs with news", "Headlines"]
+    if summary:
+        cols = [20, 62, 14, 26, 22, 20]
+        heads = ["Ticker", "Company", "KPIs", "KPIs w/ news", "Supports", "Challenges"]
+    pdf.set_font("Helvetica", "B", 8)
+    pdf.set_fill_color(*BLUE)
+    pdf.set_text_color(255, 255, 255)
+    for c, hd in zip(cols, heads):
+        pdf.cell(c, 6, hd, border=0, fill=True)
+    pdf.ln()
+    pdf.set_font("Helvetica", "", 8)
+    for i, s in enumerate(pack["stocks"]):
+        ss = (summary or {}).get("stocks", {}).get(s["ticker"]) or {"items": []}
+        vals = [s["ticker"], _latin(s["name"])[:40], str(len(s["kpis"])),
+                str(sum(1 for k in s["kpis"] if k.get("news"))), str(len(s["news"]))]
+        if summary:
+            vals = vals[:4] + [str(sum(1 for it in ss["items"] if it["flag"] == "supports")),
+                               str(sum(1 for it in ss["items"] if it["flag"] == "challenges"))]
+        pdf.set_fill_color(*((241, 244, 248) if i % 2 else (255, 255, 255)))
+        pdf.set_text_color(20, 32, 46)
+        for c, v in zip(cols, vals):
+            pdf.cell(c, 5.5, v, border=0, fill=True)
+        pdf.ln()
+    pdf.ln(2)
+
     for s in pack["stocks"]:
         t = s["ticker"]
+        pdf.add_page()
+        para(f"{t}  {s['name']}", 15, "B", BLUE, h=8)
+        rule(GOLD, 0.8)
         pdf.ln(2)
-        pdf.set_draw_color(200, 200, 200)
-        pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + w, pdf.get_y())
-        pdf.ln(2)
-        para(f"{t}  {s['name']}", 12, "B", h=6)
-        ss = (summary or {}).get("stocks", {}).get(t)
         news = {x["id"]: x for x in s["news"]}
-        if ss:
-            if ss["summary"]:
-                para(ss["summary"])
-            counts = {f: sum(1 for i in ss["items"] if i["flag"] == f) for f in FLAGS}
-            para(f"Supports: {counts['supports']}   Challenges: {counts['challenges']}   Neutral: {counts['neutral']}",
-                 9, "B", color=(70, 70, 70))
-            for it in ss["items"]:
-                x = news[it["id"]]
-                para(f"[{it['flag'].upper()}] {it['kpi']}", 9, "B", colors[it["flag"]])
-                para(it["why"], 9)
-                para(f"{x['title']} ({x.get('publisher') or ''}, {x.get('date') or ''})", 8, "I", (60, 60, 60), h=4)
-                if x.get("url"):
-                    pdf.set_font("Helvetica", "U", 7)
-                    pdf.set_text_color(30, 70, 160)
-                    pdf.multi_cell(w, 3.5, _latin(x["url"][:150]), link=x["url"], new_x="LMARGIN", new_y="NEXT")
-                pdf.ln(1)
-        else:
-            if not s["news"]:
-                para("No news found this week.", 9, "I", (90, 90, 90))
-            for x in s["news"][:8]:
-                para(f"- {x['title']} ({x.get('publisher') or ''}, {x.get('date') or ''})", 9, h=4.5)
-                if x.get("url"):
-                    pdf.set_font("Helvetica", "U", 7)
-                    pdf.set_text_color(30, 70, 160)
-                    pdf.multi_cell(w, 3.5, _latin(x["url"][:150]), link=x["url"], new_x="LMARGIN", new_y="NEXT")
+        ss = (summary or {}).get("stocks", {}).get(t)
+        flags = {it["id"]: it for it in (ss or {}).get("items", [])}
+        if ss and ss.get("summary"):
+            para(ss["summary"], 10)
+            pdf.ln(2)
+        if not s["kpis"]:
+            para("No drivers or KPIs are recorded for this stock yet, so all headlines are listed below.",
+                 9, "I", GREY)
+        # group KPIs by driver / risk, drivers first
+        groups: dict[tuple, list] = {}
+        for k in s["kpis"]:
+            groups.setdefault((k.get("type") or "", k.get("item") or ""), []).append(k)
+        used = set()
+        for (typ, item), ks in sorted(groups.items(), key=lambda g: (g[0][0] != "driver", g[0][0])):
+            label = {"driver": "GROWTH DRIVER", "risk": "RISK"}.get(typ, (typ or "item").upper())
+            pdf.ln(1)
+            para(label, 7.5, "B", GOLD if typ == "driver" else (180, 30, 30), h=4)
+            para(item, 11, "B", (20, 32, 46), h=5.5)
+            for k in ks:
+                pdf.ln(0.5)
+                bits = [f"Good if: {k['good_if']}" if k.get("good_if") else "",
+                        f"Now: {k['value']}" if k.get("value") else "",
+                        f"Source: {k['source']}" if k.get("source") else ""]
+                para(f"KPI: {k['kpi']}", 9.5, "B", BLUE, h=4.8, indent=3)
+                if any(bits):
+                    para("   ".join(b for b in bits if b), 8, "", GREY, h=4, indent=3)
+                ids = [i for i in (k.get("news") or []) if i in news]
+                if not ids:
+                    para("No news on this KPI in this window.", 8, "I", (130, 130, 130), h=4, indent=6)
+                for i in ids[:6]:
+                    headline(news[i], flags.get(i), indent=6)
+                    used.add(i)
+                if len(ids) > 6:
+                    para(f"+ {len(ids) - 6} more headlines matched this KPI.", 8, "I", GREY, h=4, indent=6)
+        rest = [x for x in s["news"] if x["id"] not in used]
+        if rest:
+            pdf.ln(2)
+            para("OTHER COMPANY NEWS", 7.5, "B", GREY, h=4)
+            for x in rest[:10]:
+                headline(x, flags.get(x["id"]))
+        elif not s["news"]:
+            para("No news found in this window.", 9, "I", GREY)
     pdf.ln(4)
-    note = ("Summaries and flags were written by an AI chatbot from the headlines above and checked against this "
-            "week's news pack; headlines and links come from Yahoo Finance and Google News. Not investment advice."
-            if summary else "Headlines only: no AI summary was uploaded for this week.")
-    para(note, 7, "I", (110, 110, 110), h=3.5)
+    note = ("Headlines and links come from Yahoo Finance and Google News, matched to each KPI by its key words; "
+            "current values come from Yahoo Finance where the KPI is measurable there. ")
+    note += ("Summaries and supports/challenges flags were written by an AI chatbot from this news pack and checked "
+             "against it. " if summary else "No AI summary was added, so headlines are not judged as good or bad. ")
+    para(note + "Not investment advice.", 7, "I", (110, 110, 110), h=3.5)
     return bytes(pdf.output())
 
 

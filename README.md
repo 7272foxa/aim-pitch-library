@@ -9,9 +9,10 @@ Gemini, Copilot, free or paid): they paste the library's standard prompt togethe
 JSON reply (the "AI pitch file") next to the original documents. The library checks the file and explains any problem
 field by field. Prompts live in `prompts/` and on the app's **AI prompts** page.
 
-The **weekly KPI news report** works the same way: the library gathers each holding's news and KPIs into a news
-pack, a student pastes it with the report prompt into their chatbot, uploads the JSON reply, and the library builds
-the PDF and emails it.
+The **KPI tracking report** is one button on the KPI report page: it takes every stock whose latest pitch was
+added, lists each growth driver and risk with the KPIs that track them (current value from Yahoo where measurable),
+searches Google News and Yahoo Finance for news on each KPI, and builds a PDF (optionally emailed). An optional
+step adds supports/challenges flags: copy the news pack into any chatbot with the report prompt and upload the reply.
 
 ## What you need
 
@@ -157,7 +158,7 @@ industry, then in the summary and drivers/risks, then in the full document text)
 | `pitchlib/ingest.py` | Upload pipeline, zip/folder handling, ticker/date guessing, merge into existing pitches |
 | `pitchlib/db.py` | SQLite tables: stocks, pitches, documents, items (drivers/risks), kpis, comps, search index, audit, reports |
 | `pitchlib/cloud.py` | Supabase Storage: download/upload the database, original files, daily backups |
-| `pitchlib/report.py` | Weekly report: news pack (Yahoo + Google News RSS), chatbot reply check, PDF, email |
+| `pitchlib/report.py` | KPI report: news pack (Yahoo + Google News RSS), chatbot reply check, PDF, email |
 | `scripts/daily_job.py` | Daily backup and keep-awake, run by `.github/workflows/daily.yml` |
 
 If you change the prompt's format, change `pitchlib/aifile.py` (and the copy in the web version) to match.
@@ -177,5 +178,5 @@ If you change the prompt's format, change `pitchlib/aifile.py` (and the copy in 
 - Files over 50 MB can't be stored on the Supabase free plan; save big decks as PDF or compress them.
 - Output quality depends on the student's chatbot. Some free tiers can't open Excel files or limit uploads; the file
   lists what the AI couldn't read, and quotes are checked against the documents.
-- The weekly report's news comes from free headline feeds (Yahoo Finance, Google News); paywalled articles are
+- The KPI report's news comes from free headline feeds (Yahoo Finance, Google News); paywalled articles are
   judged from the headline. The summary quality depends on the chatbot used.
