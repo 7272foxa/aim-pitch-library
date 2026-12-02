@@ -173,7 +173,7 @@ def norm_portfolio(v) -> str | None:
         return None
     if t.startswith("int") or "international" in t or "global" in t or "exus" in t:
         return "International"
-    if "small" in t or t in ("smallcap", "sc", "smid"):
+    if "small" in t or "micro" in t or t in ("smallcap", "sc", "smid"):
         return "Small Cap"
     return None
 

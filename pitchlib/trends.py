@@ -40,8 +40,8 @@ def period_key(label: str):
 
 
 def vote(added: str | None) -> str:
-    """Got in or not: anything other than Added = Yes counts as not added."""
-    return "Added" if added == "Yes" else "Not added"
+    """Added, Not added, or Vote unknown (blank or 'Unknown'). Unknown votes are left out of approval rates."""
+    return "Added" if added == "Yes" else "Not added" if added == "No" else "Vote unknown"
 
 
 def pitches(portfolio: str | None = None, kind: str = "pitch", mode: str = "semester") -> list[dict]:
@@ -62,14 +62,14 @@ def rate(added: int, voted: int) -> float | None:
 
 
 def by_year(rows: list[dict]) -> list[dict]:
-    out = defaultdict(lambda: {"Pitches": 0, "Added": 0, "Not added": 0})
+    out = defaultdict(lambda: {"Pitches": 0, "Added": 0, "Not added": 0, "Vote unknown": 0})
     for r in rows:
         out[r["year"]]["Pitches"] += 1
         out[r["year"]][r["vote"]] += 1
     res = []
     for y in sorted(out, key=period_key):
         d = out[y]
-        res.append({"Period": y, **d, "Approval rate": rate(d["Added"], d["Pitches"])})
+        res.append({"Period": y, **d, "Approval rate": rate(d["Added"], d["Added"] + d["Not added"])})
     return res
 
 
@@ -90,8 +90,9 @@ def type_stats(rows: list[dict], kind: str = "driver") -> list[dict]:
         if not ps:
             continue
         added = sum(1 for i in ps if ids[i]["vote"] == "Added")
-        out.append({"Type": n, "Pitches": len(ps), "Added": added, "Not added": len(ps) - added,
-                    "Approval rate": rate(added, len(ps))})
+        no = sum(1 for i in ps if ids[i]["vote"] == "Not added")
+        out.append({"Type": n, "Pitches": len(ps), "Added": added, "Not added": no, "Vote unknown": len(ps) - added - no,
+                    "Approval rate": rate(added, added + no)})
     return sorted(out, key=lambda d: -d["Pitches"])
 
 
@@ -108,7 +109,7 @@ def sector_stats(rows: list[dict]) -> list[dict]:
     out = []
     for sct, v in c.items():
         out.append({"Sector": sct, "Pitches": sum(v.values()), "Added": v["Added"],
-                    "Approval rate": rate(v["Added"], sum(v.values()))})
+                    "Approval rate": rate(v["Added"], v["Added"] + v["Not added"])})
     return sorted(out, key=lambda d: -d["Pitches"])
 
 
@@ -140,6 +141,6 @@ def revisits(portfolio: str | None = None, mode: str = "semester") -> list[dict]
     rows = pitches(portfolio, "revisit", mode)
     out = defaultdict(Counter)
     for r in rows:
-        out[r["year"]]["Kept" if r["added"] == "Yes" else "Dropped" if r["added"] == "No" else "No decision recorded"] += 1
+        out[r["year"]]["Kept" if r["added"] == "Yes" else "Dropped" if r["added"] == "No" else "Unknown"] += 1
     return [{"Period": y, "Revisits": sum(v.values()), "Kept": v["Kept"], "Dropped": v["Dropped"],
-             "No decision recorded": v["No decision recorded"]} for y, v in sorted(out.items(), key=lambda kv: period_key(kv[0]))]
+             "Unknown": v["Unknown"]} for y, v in sorted(out.items(), key=lambda kv: period_key(kv[0]))]

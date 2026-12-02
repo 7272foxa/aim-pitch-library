@@ -329,8 +329,9 @@ def page_search():
     pf = c1.selectbox("Portfolio", ["All"] + list(db.portfolios()))
     sec = c2.selectbox("Sector", ["All"] + sectors)
     kind = c3.selectbox("Type", ["All", "pitch", "revisit"], format_func=lambda k: {"pitch": "Pitches", "revisit": "Revisits"}.get(k, k))
-    added = c4.selectbox("Added?", ["All", "Yes", "No"], help="Added = the stock's latest pitch was voted into a portfolio.",
-                         format_func=lambda k: {"Yes": "Added", "No": "Not added"}.get(k, k))
+    added = c4.selectbox("Added?", ["All", "Yes", "No", "Unknown"],
+                         help="Based on the vote on the stock's latest pitch.",
+                         format_func=lambda k: {"Yes": "Added", "No": "Not added", "Unknown": "Vote unknown"}.get(k, k))
     counts = db.theme_counts()
     th = st.multiselect("Driver type", [n for n in themes.NAMES if counts.get(n)],
                         format_func=lambda n: f"{n} ({counts.get(n, 0)})",
@@ -522,7 +523,8 @@ def pitch_details(p, s):
             a, b, c_ = st.columns(3)
             pt = a.text_input("Price target", "" if p["price_target"] is None else str(p["price_target"]))
             ccy = b.text_input("Currency", p["price_target_currency"] or "")
-            added = c_.selectbox("Added", ["Yes", "No", ""], index=["Yes", "No", ""].index(p["added"] or ""))
+            added = c_.selectbox("Added", ["Yes", "No", "Unknown"],
+                                 index=["Yes", "No"].index(p["added"]) if p["added"] in ("Yes", "No") else 2)
             pf = st.selectbox("Portfolio", list(db.portfolios()),
                               index=list(db.portfolios()).index(p["portfolio"]) if p["portfolio"] in db.portfolios() else 0)
             an = st.text_input("Analysts (comma separated)", p["analysts"] or "")
@@ -890,7 +892,8 @@ def page_upload():
                              help="If unticked, the date is taken from the AI pitch file.")
     pdate = c2.date_input("Pitch / revisit date", value=dt.date.today(), disabled=not known_date)
     added = c3.radio("Added to portfolio?" if kind == "pitch" else "Kept in portfolio after the revisit?",
-                     ["Yes", "No"], horizontal=True)
+                     ["Yes", "No", "Unknown"], horizontal=True,
+                     help="Unknown: use when we don't know the outcome (e.g. old pitches).")
 
     files = st.file_uploader("Files", type=["pdf", "docx", "xlsx", "xlsm", "pptx"], accept_multiple_files=True)
     st.markdown("**AI pitch file** (drivers, risks, KPIs, catalysts, price target, comps). "
@@ -959,10 +962,10 @@ def page_combined():
                      "Fund named in file": raw.get("fund_named") or "",
                      "Portfolio": (out or {}).get("portfolio") or "",
                      "Pages": str(raw.get("pages") or ""),
-                     "Added?": "", "Check": " ".join(e) if e else (" ".join(w) if w else "OK")})
+                     "Added?": "Unknown", "Check": " ".join(e) if e else (" ".join(w) if w else "OK")})
     st.markdown(f"**4. Check the {len(rows)} pitches found**" + (f" (the file has {n_pages} pages)" if n_pages else ""))
     st.caption("Set the portfolio and the vote for each one. The write-ups don't record whether a stock got in, "
-               "so 'Added?' is blank until you fill it in. 'Pages' is the range inside this file (the cover is page 1).")
+               "so 'Added?' says Unknown until you change it. 'Pages' is the range inside this file (the cover is page 1).")
     edited = st.data_editor(
         pd.DataFrame(rows), hide_index=True, width="stretch", key=f"comb_tbl_{up.name}_{ai.name}",
         disabled=["Check", "Fund named in file"],
@@ -970,7 +973,7 @@ def page_combined():
             "Import": st.column_config.CheckboxColumn(width="small"),
             "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], width="small"),
             "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
-            "Added?": st.column_config.SelectboxColumn(options=["", "Yes", "No"], width="small"),
+            "Added?": st.column_config.SelectboxColumn(options=["Unknown", "Yes", "No"], width="small", required=True),
             "Check": st.column_config.TextColumn(width="large"),
         })
     if is_pdf:
@@ -998,7 +1001,8 @@ def page_combined():
             if existing:
                 pid = existing["id"]
                 ingest.add_files(pid, [(fname, piece or data)])
-                upd = {k: v for k, v in (("portfolio", r["Portfolio"]), ("added", r["Added?"])) if v}
+                upd = {k: v for k, v in (("portfolio", r["Portfolio"]),
+                                         ("added", r["Added?"] if r["Added?"] in ("Yes", "No") else None)) if v}
                 if upd:
                     db.update_pitch(pid, **upd)
             else:
@@ -1036,7 +1040,7 @@ def page_bulk():
                             help="'From the AI file' fills each pitch's portfolio from its AI pitch file (blank if unclear).")
     batch_kind = c2.selectbox("Type for this batch", ["pitch", "revisit"],
                               help="Files whose path contains 'revisit' are marked as revisits automatically.")
-    batch_added = c3.selectbox("Added (default)", ["Yes", "No", ""])
+    batch_added = c3.selectbox("Added (default)", ["Yes", "No", "Unknown"])
 
     sources = ["Files or .zip", "A folder (browse)"] + ([] if cloud.enabled() else ["A folder path on this computer"])
     src = st.radio("Source", sources, horizontal=True)
@@ -1083,7 +1087,7 @@ def page_bulk():
         column_config={
             "type": st.column_config.SelectboxColumn(options=["pitch", "revisit"]),
             "portfolio": st.column_config.SelectboxColumn(options=[AUTO_PF] + list(db.portfolios())),
-            "added": st.column_config.SelectboxColumn(options=["Yes", "No", ""]),
+            "added": st.column_config.SelectboxColumn(options=["Yes", "No", "Unknown"]),
             "date": st.column_config.TextColumn(help="YYYY-MM-DD, or blank to read it from the pitch"),
         })
     merge = st.checkbox("If the stock already has a matching pitch (same ticker, type and date, or its only undated "
@@ -1244,7 +1248,7 @@ def page_settings():
 
 
 # ================================================================== TRENDS
-VOTE_COLORS = {"Added": "#1f5c99", "Not added": "#C99700"}
+VOTE_COLORS = {"Added": "#1f5c99", "Not added": "#C99700", "Vote unknown": "#c3ccd6"}
 PCT = {"Approval rate": st.column_config.NumberColumn(format="percent")}
 
 
@@ -1257,7 +1261,8 @@ def vote_bars(data: list[dict], cat: str, horizontal: bool, domain: list | None 
     if not long:
         return None
     df = pd.DataFrame(long)
-    lab = pd.DataFrame([{cat: d[cat], "Pitches": d["Pitches"], "label": f"{d['Approval rate']:.0%}"} for d in data])
+    lab = pd.DataFrame([{cat: d[cat], "Pitches": d["Pitches"],
+                         "label": f"{d['Approval rate']:.0%}" if d.get("Approval rate") is not None else "n/a"} for d in data])
     order = domain or [d[cat] for d in data]
     color = alt.Color("Vote:N", scale=alt.Scale(domain=list(VOTE_COLORS), range=list(VOTE_COLORS.values())),
                       legend=alt.Legend(orient="top", title=None, labelColor="#14202e"))
@@ -1288,19 +1293,21 @@ def trends_body(rows: list[dict], pf: str | None, mode: str, pick: list[str], ye
         st.info("No pitches match these filters.")
         return
     added = sum(1 for r in rows if r["vote"] == "Added")
+    known = sum(1 for r in rows if r["vote"] != "Vote unknown")
+    avg = added / known if known else None
     m = st.columns(4)
     m[0].metric("Pitches", len(rows))
     m[1].metric("Added", added)
-    m[2].metric("Approval rate", f"{added / len(rows):.0%}", help="Pitches added ÷ all pitches.")
+    m[2].metric("Approval rate", f"{avg:.0%}" if avg is not None else "n/a",
+                help="Pitches added ÷ pitches with a known vote (Vote unknown is left out).")
     m[3].metric("Stocks", len({r["ticker"] for r in rows}))
-    avg = added / len(rows)
 
     st.subheader("Pitches by semester" if mode == "semester" else "Pitches by school year")
     yr = trends.by_year(rows)
     ch = vote_bars(yr, "Period", horizontal=False, domain=sorted(pick, key=trends.period_key) or years)
     if ch is not None:
         st.altair_chart(ch, width="stretch")
-    st.caption("The % above each bar is the share of that period's pitches that were added.")
+    st.caption("The % above each bar is the share of that period's pitches with a known vote that were added.")
     with st.expander("See the numbers"):
         st.dataframe(pd.DataFrame(yr), hide_index=True, width="stretch", column_config=PCT)
 
@@ -1309,7 +1316,8 @@ def trends_body(rows: list[dict], pf: str | None, mode: str, pick: list[str], ye
         ts = trends.type_stats(rows, kind)
         st.caption(("Pitches with a driver of each type, and how many of them were added. "
                     if kind == "driver" else "Pitches naming a risk of each type, and how many were still added. ")
-                   + f"Overall approval rate: {avg:.0%}. A pitch can count under more than one type.")
+                   + (f"Overall approval rate: {avg:.0%}. " if avg is not None else "")
+                   + "A pitch can count under more than one type.")
         if not ts:
             st.caption("No types tagged yet.")
             continue
@@ -1317,11 +1325,11 @@ def trends_body(rows: list[dict], pf: str | None, mode: str, pick: list[str], ye
         if ch is not None:
             st.altair_chart(ch, width="stretch")
         if kind == "driver":
-            best = [t for t in ts if t["Pitches"] >= 3]
+            best = [t for t in ts if t["Added"] + t["Not added"] >= 3]
             if best:
                 top = max(best, key=lambda t: t["Approval rate"])
                 low = min(best, key=lambda t: t["Approval rate"])
-                st.markdown(f"Among types with at least 3 pitches, **{top['Type']}** gets voted in most often "
+                st.markdown(f"Among types with at least 3 known votes, **{top['Type']}** gets voted in most often "
                             f"({top['Approval rate']:.0%}) and **{low['Type']}** least often ({low['Approval rate']:.0%}).")
         miss = trends.untagged(rows, kind)
         if miss:
@@ -1329,7 +1337,7 @@ def trends_body(rows: list[dict], pf: str | None, mode: str, pick: list[str], ye
         sel = st.selectbox("Show examples of", [t["Type"] for t in ts], key=f"tr_ex_{kind}_{key}")
         ex = trends.examples(rows, kind, sel)
         st.markdown("".join(f"<div style='margin:4px 0'><span class='aim-tk'>{ui.esc(e['ticker'])}</span> "
-                            f"{ui.esc(e['title'])} <span class='aim-chips'>{ui.chip(e['vote'], 'good' if e['vote'] == 'Added' else 'bad')}"
+                            f"{ui.esc(e['title'])} <span class='aim-chips'>{ui.chip(e['vote'], 'good' if e['vote'] == 'Added' else 'bad' if e['vote'] == 'Not added' else '')}"
                             f"{ui.chip(e['year'])}</span></div>" for e in ex), unsafe_allow_html=True)
         with st.expander("See the numbers"):
             st.dataframe(pd.DataFrame(ts), hide_index=True, width="stretch", column_config=PCT)

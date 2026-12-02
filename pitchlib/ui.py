@@ -116,6 +116,8 @@ def chip(text, tone: str = "") -> str:
 def added_chip(added: str | None, kind: str = "pitch") -> str:
     if not added:
         return ""
+    if added not in ("Yes", "No"):
+        return chip("Vote unknown" if kind == "pitch" else "Decision unknown")
     word = ("Added" if kind == "pitch" else "Kept") if added == "Yes" else ("Not added" if kind == "pitch" else "Not kept")
     return chip(word, "good" if added == "Yes" else "bad")
 
