@@ -143,6 +143,7 @@ def fmt_price(v, cur=None):
 
 ui.inject()
 SHORT = {"Upload a pitch": "Upload", "Weekly report": "Report"}
+AUTO_PF = "From the AI file"
 
 
 def _nav_changed():
@@ -725,7 +726,8 @@ def page_upload():
         industry = o3.text_input("Industry", profile.get("industry") or "")
 
     c1, c2, c3 = st.columns(3)
-    portfolio = c1.selectbox("Portfolio", list(db.portfolios()))
+    portfolio = c1.selectbox("Portfolio", [AUTO_PF] + list(db.portfolios()),
+                             help="'From the AI file' uses the portfolio the chatbot found in the pitch; blank if it couldn't tell.")
     known_date = c2.checkbox("I know the date", value=False,
                              help="If unticked, the date is taken from the AI pitch file.")
     pdate = c2.date_input("Pitch / revisit date", value=dt.date.today(), disabled=not known_date)
@@ -748,7 +750,8 @@ def page_upload():
     if st.button("Save to library", type="primary", disabled=not (ticker and files)):
         stock, err = ingest.ensure_stock(ticker, {"name": name, "sector": sector, "industry": industry})
         with st.spinner("Reading files…"):
-            pid, warns = ingest.add_pitch(ticker, kind, portfolio, pdate.isoformat() if known_date else None, added,
+            pid, warns = ingest.add_pitch(ticker, kind, None if portfolio == AUTO_PF else portfolio,
+                                          pdate.isoformat() if known_date else None, added,
                                           [(f.name, f.getvalue()) for f in files])
         for w in warns:
             st.warning(w)
@@ -777,7 +780,8 @@ def page_bulk():
     with st.expander("✨ Make the AI pitch files for the whole batch in one chat (bulk prompt)"):
         prompt_box("bulk", "bulk_pg")
     c1, c2, c3 = st.columns(3)
-    batch_pf = c1.selectbox("Portfolio for this batch", list(db.portfolios()))
+    batch_pf = c1.selectbox("Portfolio for this batch", [AUTO_PF] + list(db.portfolios()),
+                            help="'From the AI file' fills each pitch's portfolio from its AI pitch file (blank if unclear).")
     batch_kind = c2.selectbox("Type for this batch", ["pitch", "revisit"],
                               help="Files whose path contains 'revisit' are marked as revisits automatically.")
     batch_added = c3.selectbox("Added (default)", ["Yes", "No", ""])
@@ -826,7 +830,7 @@ def page_bulk():
         df, hide_index=True, width="stretch", disabled=["file"],
         column_config={
             "type": st.column_config.SelectboxColumn(options=["pitch", "revisit"]),
-            "portfolio": st.column_config.SelectboxColumn(options=list(db.portfolios())),
+            "portfolio": st.column_config.SelectboxColumn(options=[AUTO_PF] + list(db.portfolios())),
             "added": st.column_config.SelectboxColumn(options=["Yes", "No", ""]),
             "date": st.column_config.TextColumn(help="YYYY-MM-DD, or blank to read it from the pitch"),
         })
@@ -855,7 +859,7 @@ def page_bulk():
                 warns = ingest.add_files(pid, files_g)
                 msg = f"added {len(g)} file(s) to the existing {kind} of {existing['pitch_date'] or 'unknown date'}"
             else:
-                pid, warns = ingest.add_pitch(tk, kind, pf, date or None, added or None, files_g)
+                pid, warns = ingest.add_pitch(tk, kind, None if pf in (AUTO_PF, "") else pf, date or None, added or None, files_g)
                 msg = f"new {kind} with {len(g)} file(s)"
             log += [f"⚠️ {tk}: {w}" for w in warns]
             log.append(f"✅ {tk}: {msg}")

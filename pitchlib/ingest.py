@@ -97,6 +97,13 @@ def import_ai_file(pitch_id: int, text: str, filename: str = "ai_pitch_file.json
         extraction_status="done",
         extraction_error=None,
     )
+    if out.get("portfolio") and out["portfolio"] in db.portfolios():
+        if not p.get("portfolio"):
+            fields["portfolio"] = out["portfolio"]
+        elif p["portfolio"] != out["portfolio"]:
+            warns.append(f"The file says {out['portfolio']} but the library has {p['portfolio']}; kept the library's portfolio.")
+    elif not p.get("portfolio"):
+        warns.append("The portfolio is blank (the files didn't say). Set it under Pitch details > Correct the pitch details.")
     if not p.get("pitch_date") and out["pitch_date"]:
         fields["pitch_date"] = out["pitch_date"]
     elif p.get("pitch_date") and out["pitch_date"] and out["pitch_date"] != p["pitch_date"]:

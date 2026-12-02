@@ -37,6 +37,9 @@ RULES FOR EVERY ENTRY
    net_margin, roe, eps_ttm, forward_eps, free_cash_flow, total_debt, debt_to_equity, trailing_pe, forward_pe,
    ev_to_ebitda, dividend_yield, analyst_target, short_interest, quarterly_revenue, quarterly_capex, quarterly_inventory
 8. "ticker" uses Yahoo Finance format: US tickers as is (AAPL); other markets with Yahoo's suffix (7203.T, SAP.DE, VOD.L).
+   "portfolio" is the AIM fund the pitch or revisit is for: "International" or "Small Cap". Use what the files say (e.g. "AIM
+   International Equity Fund", "Small Cap fund", a slide or header naming the portfolio). If the files don't name it,
+   use "International" only when the company's main listing is outside the US; otherwise use null. Never guess.
 9. "pitch_date" is the date the pitch (or the revisit) was presented, as YYYY-MM-DD, or null if the files do not say.
    For a revisit also give "thesis_status": "intact", "weakened", "broken" or "changed" (the PM team's view).
 10. "price_target" is the per-share target as a plain number (48.5, not "$48.50"), with its currency in
@@ -60,6 +63,7 @@ FORMAT OF ONE ENTRY (replace the example values; keep every key; "format" stays 
   "company": "Zebra Technologies Corp.",
   "sector": "Technology",
   "industry": "Communication Equipment",
+  "portfolio": "Small Cap",
   "pitch_date": "2024-03-15",
   "analysts": ["First Last", "First Last"],
   "recommendation": "Buy",

@@ -166,6 +166,18 @@ def _list(v):
     return [v]
 
 
+def norm_portfolio(v) -> str | None:
+    """'International' / 'Small Cap' from what a chatbot writes (intl, small-cap, SMID...), else None."""
+    t = re.sub(r"[^a-z]", "", _s(v).lower())
+    if not t or t in ("null", "none", "unknown", "unclear", "na"):
+        return None
+    if t.startswith("int") or "international" in t or "global" in t or "exus" in t:
+        return "International"
+    if "small" in t or t in ("smallcap", "sc", "smid"):
+        return "Small Cap"
+    return None
+
+
 def validate(raw, expect_ticker: str | None = None, expect_kind: str | None = None) -> tuple[dict | None, list[str], list[str]]:
     """Raw dict -> (clean dict, errors, warnings). Errors block the import; warnings are shown but allowed."""
     errors: list[str] = []
@@ -208,6 +220,10 @@ def validate(raw, expect_ticker: str | None = None, expect_kind: str | None = No
     out: dict = {"format": FORMAT, "kind": kind, "ticker": ticker,
                  "company": _s(raw.get("company")) or None, "sector": _s(raw.get("sector")) or None,
                  "industry": _s(raw.get("industry")) or None}
+
+    out["portfolio"] = norm_portfolio(raw.get("portfolio"))
+    if _s(raw.get("portfolio")) and not out["portfolio"]:
+        warns.append(f'"portfolio" "{_s(raw.get("portfolio"))}" is not International or Small Cap; left blank.')
 
     out["pitch_date"], e = _date(raw.get("pitch_date"))
     if e:
