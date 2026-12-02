@@ -3,6 +3,7 @@ one 1120px column, sticky top bar with tabs, cards and chips)."""
 from __future__ import annotations
 
 import html
+from urllib.parse import quote
 
 import streamlit as st
 
@@ -62,8 +63,8 @@ header[data-testid="stHeader"] { display: none !important; }
 .stButton button[kind="primary"]:hover, .stFormSubmitButton button[kind="primaryFormSubmit"]:hover {
   background: #00264d !important; border-color: var(--mu-gold) !important; }
 .aim-logo { width: 44px; height: 44px; border-radius: 8px; flex: none; background-repeat: no-repeat;
-  background-position: center; background-size: 32px 32px; }
-.aim-logo.sm { width: 24px; height: 24px; border-radius: 4px; background-size: 20px 20px; align-self: center; }
+  background-position: center; background-size: contain; }
+.aim-logo.sm { width: 24px; height: 24px; border-radius: 4px; align-self: center; }
 
 .stApp [data-baseweb="input"], .stApp [data-baseweb="base-input"], .stApp [data-baseweb="input"] input,
 .stApp [data-baseweb="select"] > div, .stApp [data-baseweb="textarea"], .stApp [data-baseweb="textarea"] textarea,
@@ -129,12 +130,14 @@ def logo_url(website: str | None, size: int = 128) -> str | None:
     return f"https://www.google.com/s2/favicons?domain={host}&sz={size}" if host else None
 
 
-def logo_img(website: str | None, small: bool = False) -> str:
-    u = logo_url(website, 64 if small else 128)
-    if not u:
+def logo_img(img: tuple[bytes, str] | None, small: bool = False) -> str:
+    """An inline logo from (bytes, mime type), or nothing."""
+    if not img:
         return ""
-    # A background image: if the icon can't load, nothing shows (no broken-image box).
-    return f'<span class="aim-logo{" sm" if small else ""}" style="background-image:url(\'{esc(u)}\')"></span>'
+    import base64
+    data, mime = img
+    uri = f"data:{mime};base64,{base64.b64encode(data).decode()}"
+    return f'<span class="aim-logo{" sm" if small else ""}" style="background-image:url(\'{uri}\')"></span>'
 
 
 def page_head(title: str, sub: str = "", eyebrow: str = "") -> None:

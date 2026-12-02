@@ -228,3 +228,30 @@ def industry_peers(industry_key: str | None, exclude: str, n: int = 10) -> tuple
         if len(out) >= n:
             break
     return out, None
+
+
+# ---------------------------------------------------------------- company logo (free, no key)
+def logo(ticker: str, website: str | None) -> tuple[bytes, str] | None:
+    """(image bytes, mime type) or None. Tries Financial Modeling Prep's public ticker-logo images, then the
+    company website's icon from Google's favicon service. Fetched on the server, so the page only shows a logo
+    that really loaded."""
+    import urllib.parse
+    import urllib.request
+
+    urls = [f"https://financialmodelingprep.com/image-stock/{urllib.parse.quote(ticker.upper())}.png"]
+    if website:
+        w = website.strip()
+        host = urllib.parse.urlsplit(w if "://" in w else "https://" + w).netloc.lower().removeprefix("www.")
+        if host:
+            urls.append(f"https://www.google.com/s2/favicons?domain={host}&sz=128")
+    for u in urls:
+        try:
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (AIM Pitch Library)"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip()
+                data = r.read(400_000)
+            if r.status == 200 and ctype.startswith("image/") and len(data) > 200:
+                return data, ctype
+        except Exception:  # noqa: BLE001 - 404s and timeouts just mean "try the next source"
+            continue
+    return None

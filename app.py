@@ -105,6 +105,11 @@ def c_file(path):
     return db.read_file(path)
 
 
+@st.cache_data(ttl=86400, show_spinner=False, max_entries=500)
+def c_logo(t, website):
+    return market.logo(t, website)
+
+
 @st.cache_data(ttl=86400, show_spinner=False)
 def c_peers(industry_key, t):
     return market.industry_peers(industry_key, t)
@@ -305,7 +310,7 @@ def page_search():
                 snip = f'<div class="aim-snip">{safe}</div>'
             elif r["exec_summary"]:
                 snip = f'<div class="aim-snip">{ui.esc(r["exec_summary"][:300])}{"…" if len(r["exec_summary"]) > 300 else ""}</div>'
-            a.markdown(f'<div class="aim-title">{ui.logo_img(r.get("website"), small=True)}<span class="aim-tk">{ui.esc(r["ticker"])}</span>'
+            a.markdown(f'<div class="aim-title">{ui.logo_img(c_logo(r["ticker"], r.get("website")), small=True)}<span class="aim-tk">{ui.esc(r["ticker"])}</span>'
                        f'<span>{ui.esc(r["name"] or "")}</span><span class="aim-chips">{chips}</span></div>'
                        f'<div class="aim-meta">{"".join(meta)}</div>{snip}', unsafe_allow_html=True)
             with b:
@@ -676,7 +681,7 @@ def page_stock():
         if _inf.get("website"):
             db.set_website(t, _inf["website"])
             s["website"] = _inf["website"]
-    st.markdown(f'<div style="display:flex;gap:14px;align-items:center;margin-top:4px">{ui.logo_img(s.get("website"))}<div>'
+    st.markdown(f'<div style="display:flex;gap:14px;align-items:center;margin-top:4px">{ui.logo_img(c_logo(t, s.get("website")))}<div>'
                 f'<div class="aim-eyebrow">{ui.esc(" · ".join(filter(None, [s["sector"], s["industry"], s["country"], s["currency"]])))}</div>'
                 f'<h1 style="margin:2px 0 6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">'
                 f'{ui.esc(s["name"] or t)} <span class="aim-tk" style="font-size:18px;color:var(--muted)">{ui.esc(t)}</span></h1></div></div>'
