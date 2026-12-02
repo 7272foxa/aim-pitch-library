@@ -116,6 +116,12 @@ match an existing pitch (same ticker, type and date) are **added to it** instead
 can re-run bulk upload whenever you find more material. AI pitch files (`.json`) can go in the same batch or zip; each
 is matched to its pitch by ticker, type and date. *Library* also imports many AI pitch files at once.
 
+**Bulk AI pitch files**: *AI prompts > Many pitches (bulk)* (also on the Bulk upload page) has one prompt for a whole
+.zip or several pitches' files. The chatbot groups the files by ticker and date and replies with one `bulk_aim.json`
+(format `aim-bulk-v1`, one entry per pitch or revisit). Put that file in the same bulk upload as the documents, or import
+it later on the Library page; each entry is matched to its pitch by ticker, type and date. About 3 to 5 pitches per chat
+works best; if the reply lists groups under `not_done`, ask the chatbot to continue and import that reply too.
+
 **Add new info later**: on any stock page, each pitch and revisit has *➕ Add files*, which takes files or a zip, and
 *Replace the AI pitch file* (rerun the prompt with all files if the new material changes the thesis). Pitch details can
 also be corrected by hand.

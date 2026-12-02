@@ -3,3 +3,11 @@ maxUploadSize = 500
 
 [theme]
 base = "light"
+primaryColor = "#0f5c4c"
+backgroundColor = "#f6f7f5"
+secondaryBackgroundColor = "#eef1ee"
+textColor = "#17201c"
+font = "sans serif"
+
+[client]
+toolbarMode = "viewer"

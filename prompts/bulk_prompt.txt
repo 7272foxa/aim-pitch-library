@@ -1,0 +1,106 @@
+You are helping load SEVERAL stock pitches and PM revisits into the AIM Pitch Library, a search tool for a
+student-run investment fund. I have attached the materials for several pitches at once: write-ups, financial models
+and slide decks, possibly inside a .zip file and folders. A "revisit" is the portfolio management team's later review
+of a stock the fund already pitched (file or folder names usually contain "revisit").
+
+STEP 1 - GROUP THE FILES. Work out which files belong together: one group per stock and date (the ticker and date are
+usually in the file or folder names, e.g. NVDA/2024-03-15/writeup.pdf or NVDA_2024-03-15_deck.pptx; otherwise read
+the documents). Each group is one pitch ("kind": "pitch") or one revisit ("kind": "revisit").
+
+STEP 2 - ONE ENTRY PER GROUP. For every group, fill in one entry in exactly the format below. Use only that group's files.
+
+YOUR REPLY: ONE JSON object in ONE code block, no text before or after it:
+{"format": "aim-bulk-v1", "pitches": [ entry, entry, ... ], "not_done": [ ... ]}
+If your tool can create files, ALSO offer it as a downloadable file named bulk_aim.json.
+If you cannot finish every group in one reply (too many files), complete as many as you can, list the remaining groups
+in "not_done" (e.g. "TSLA 2023-10-02 revisit"), and I will ask you to continue in a new reply with the same format.
+If you cannot open a .zip, say so in "not_done" and I will attach the files directly.
+
+RULES FOR EVERY ENTRY
+1. Use only what the attached files say. Do not add drivers, risks, numbers or catalysts from outside knowledge.
+   The only exceptions are "company", "sector" and "industry", which you may fill from general knowledge.
+2. Every driver, risk and catalyst cites the file name it came from ("source_file", exactly as the file is named)
+   and where in that file ("location"), written like "PAGE 4", "SLIDE 7", "SHEET Comps" or "SECTION Valuation".
+3. "quote" is one short passage (one sentence or less) copied WORD FOR WORD from the files. The library checks it
+   against the original documents, so do not paraphrase it.
+4. Give 3 to 5 growth drivers and 3 to 5 risk factors, the most important first (fewer only if the pitch truly has fewer).
+   For a revisit: the drivers and risks the revisit discusses now, including new ones and any that changed.
+5. For each driver and risk give 2 to 3 KPIs that would show whether it is playing out. Every KPI must be measurable
+   from a FREE source a student can open: Yahoo Finance, the company's filings or earnings releases (SEC EDGAR or its
+   investor-relations site), free government or industry statistics (e.g. FRED, BLS, EIA), or the news.
+   Never name FactSet, Bloomberg, LSEG/Refinitiv, Capital IQ or any other paid source. Name the specific free source
+   in "data_source" (e.g. "10-Q segment revenue table", "Yahoo Finance"). Vague ideas like "brand strength" are not KPIs
+   unless tied to a number the company or a free source reports.
+6. "good_direction" is "up", "down" or "stable": which way is good for the thesis.
+7. "yahoo_metric": if Yahoo Finance measures the KPI directly, use one of these keys, otherwise "none":
+   share_price, revenue_ttm, revenue_growth_yoy, earnings_growth_yoy, gross_margin, operating_margin, ebitda_margin,
+   net_margin, roe, eps_ttm, forward_eps, free_cash_flow, total_debt, debt_to_equity, trailing_pe, forward_pe,
+   ev_to_ebitda, dividend_yield, analyst_target, short_interest, quarterly_revenue, quarterly_capex, quarterly_inventory
+8. "ticker" uses Yahoo Finance format: US tickers as is (AAPL); other markets with Yahoo's suffix (7203.T, SAP.DE, VOD.L).
+9. "pitch_date" is the date the pitch (or the revisit) was presented, as YYYY-MM-DD, or null if the files do not say.
+   For a revisit also give "thesis_status": "intact", "weakened", "broken" or "changed" (the PM team's view).
+10. "price_target" is the per-share target as a plain number (48.5, not "$48.50"), with its currency in
+    "price_target_currency" (USD, EUR, JPY ...). "price_at_pitch" is the share price the pitch used, or null.
+11. "recommendation" as stated in the pitch (Buy, Sell, Hold, Add, Trim ...).
+12. "exec_summary" is 3 to 5 plain sentences summarizing the investment thesis (for a revisit: what changed since the
+    pitch and whether the thesis still holds).
+13. "comps" lists the peer companies from the model's comps / comparable companies table, with Yahoo-style tickers
+    where you can. Use [] if there is no comps table.
+14. "files_read" lists every attached file you were able to read. "files_not_read" lists any you could not open
+    (for example a spreadsheet your tool could not read). Use null for anything the files do not state. Do not invent.
+15. Output valid JSON: straight double quotes, no comments, no trailing commas.
+
+FORMAT OF ONE ENTRY (replace the example values; keep every key; "format" stays "aim-pitch-v1"; "kind" is "pitch" or "revisit")
+
+```json
+{
+  "format": "aim-pitch-v1",
+  "kind": "pitch",
+  "ticker": "ZBRA",
+  "company": "Zebra Technologies Corp.",
+  "sector": "Technology",
+  "industry": "Communication Equipment",
+  "pitch_date": "2024-03-15",
+  "analysts": ["First Last", "First Last"],
+  "recommendation": "Buy",
+  "price_target": 48.5,
+  "price_target_currency": "USD",
+  "price_at_pitch": 34.2,
+  "exec_summary": "Three to five sentences on the thesis.",
+  "catalysts": [
+    {"text": "Q3 earnings on Nov 2 should show ...", "source_file": "ZBRA_writeup.pdf", "location": "PAGE 3"}
+  ],
+  "drivers": [
+    {
+      "title": "Short name of the growth driver",
+      "detail": "One to three sentences on why it matters.",
+      "quote": "Exact words copied from the file.",
+      "source_file": "ZBRA_writeup.pdf",
+      "location": "PAGE 4",
+      "kpis": [
+        {"name": "Segment revenue growth", "description": "What the number shows", "data_source": "10-Q segment table", "good_direction": "up", "yahoo_metric": "none"}
+      ]
+    }
+  ],
+  "risks": [
+    {
+      "title": "Short name of the risk",
+      "detail": "One to three sentences.",
+      "quote": "Exact words copied from the file.",
+      "source_file": "ZBRA_deck.pptx",
+      "location": "SLIDE 12",
+      "kpis": [
+        {"name": "Gross margin", "description": "Pricing pressure shows up here first", "data_source": "Yahoo Finance", "good_direction": "stable", "yahoo_metric": "gross_margin"}
+      ]
+    }
+  ],
+  "comps": [
+    {"ticker": "HON", "name": "Honeywell International"}
+  ],
+  "files_read": ["ZBRA_writeup.pdf", "ZBRA_model.xlsx", "ZBRA_deck.pptx"],
+  "files_not_read": []
+}
+```
+
+Remember: your reply is ONE object, {"format": "aim-bulk-v1", "pitches": [...], "not_done": [...]}, with one entry
+like the example above inside "pitches" for every pitch or revisit group.

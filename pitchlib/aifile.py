@@ -52,7 +52,8 @@ DIRECTION_SYNONYMS = {
 
 
 def prompt_text(kind: str) -> str:
-    return (PROMPT_DIR / ("revisit_prompt.txt" if kind == "revisit" else "pitch_prompt.txt")).read_text(encoding="utf-8")
+    name = {"revisit": "revisit_prompt.txt", "bulk": "bulk_prompt.txt"}.get(kind, "pitch_prompt.txt")
+    return (PROMPT_DIR / name).read_text(encoding="utf-8")
 
 
 def kpi_source_check(data_source: str) -> tuple[str, str]:
@@ -334,6 +335,34 @@ def read(text: str, expect_ticker: str | None = None, expect_kind: str | None = 
         return None, errors, warns
     out, e2, w2 = validate(raw, expect_ticker, expect_kind)
     return out, e2, warns + w2
+
+
+def read_many(text: str) -> tuple[list[tuple[dict | None, list[str], list[str], dict]], list[str], list[str]]:
+    """A bulk reply ({"format": "aim-bulk-v1", "pitches": [...]}), a plain list, or a single pitch file.
+    Returns ([(checked entry or None, errors, warnings, raw entry), ...], file-level errors, file-level notes)."""
+    raw, errors, warns = parse(text)
+    if errors:
+        return [], errors, warns
+    notes = list(warns)
+    if isinstance(raw, dict) and raw.get("format") == "aim-bulk-v1":
+        entries = raw.get("pitches") or []
+        nd = [str(x) for x in (raw.get("not_done") or []) if str(x).strip()]
+        if nd:
+            notes.append("The chatbot did not finish: " + "; ".join(nd) + ". Ask it to continue and import that reply too.")
+    elif isinstance(raw, list):
+        entries = raw
+    else:
+        entries = [raw]
+    if not entries:
+        return [], ["The file has no pitches in it."], notes
+    out = []
+    for e in entries:
+        if not isinstance(e, dict):
+            out.append((None, ["An entry is not a JSON object."], [], {}))
+            continue
+        v, e2, w2 = validate(e)
+        out.append((v, e2, w2, e))
+    return out, [], notes
 
 
 def decode(data: bytes) -> str:

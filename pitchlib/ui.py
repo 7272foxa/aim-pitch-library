@@ -1,0 +1,111 @@
+"""Look and feel: the same palette, type and layout as the web/offline version (IBM Plex, deep green accent,
+one 1120px column, sticky top bar with tabs, cards and chips)."""
+from __future__ import annotations
+
+import html
+
+import streamlit as st
+
+CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+:root {
+  --bg: #f6f7f5; --surface: #ffffff; --surface-2: #eef1ee; --line: #d9dfda; --fg: #17201c; --muted: #5a6761;
+  --accent: #0f5c4c; --accent-fg: #ffffff; --accent-soft: #dcebe6;
+  --good: #1d7a46; --good-soft: #e1f3e8; --warn: #9a5b00; --warn-soft: #fbefd9; --bad: #b3261e; --bad-soft: #fbe4e2;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-head: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+html, body, .stApp { background: var(--bg); }
+.stApp, .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea, .stApp button { font-family: var(--font-body); }
+.stApp h1, .stApp h2, .stApp h3, .stApp h4 { font-family: var(--font-head) !important; color: var(--fg); letter-spacing: 0; }
+.stApp h1 { font-size: 28px !important; line-height: 1.15 !important; font-weight: 700 !important; }
+.stApp h2 { font-size: 21px !important; font-weight: 700 !important; }
+.stApp h3 { font-size: 17px !important; font-weight: 600 !important; }
+code, .stCode, pre { font-family: var(--font-mono) !important; }
+
+/* one centered working column */
+[data-testid="stMainBlockContainer"], .block-container { max-width: 1152px !important; padding: 0 16px 64px !important; }
+header[data-testid="stHeader"] { background: transparent; height: 0; }
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] { display: none; }
+
+/* sticky top bar: brand left, tabs right */
+.st-key-topbar { position: sticky; top: 0; z-index: 990; background: var(--surface); margin-bottom: 8px;
+  padding: 8px 0 !important; box-shadow: 0 0 0 100vmax var(--surface), 0 1px 0 100vmax var(--line); clip-path: inset(0 -100vmax -1px); }
+[data-testid="stToolbar"], [data-testid="stDecoration"] { display: none !important; }
+@media (max-width: 640px) { .st-key-topbar { position: static; } }
+[data-testid="stAppViewContainer"] > section, [data-testid="stMain"] { padding-top: 0 !important; }
+.st-key-topbar [data-testid="stHorizontalBlock"] { align-items: center; }
+.aim-brand { margin-top: -6px; font-family: var(--font-head); font-weight: 700; font-size: 19px; color: var(--fg); white-space: nowrap; line-height: 1.2; }
+.aim-brand small { font-family: var(--font-mono); font-weight: 400; font-size: 11px; color: var(--muted);
+  letter-spacing: .06em; text-transform: uppercase; margin-left: 8px; }
+.st-key-topbar [data-testid="stButtonGroup"] { justify-content: flex-end; }
+.st-key-topbar [data-testid="stElementContainer"] { margin: 0; }
+.st-key-topbar [data-testid="stMarkdownContainer"] p { margin: 0; }
+.st-key-topbar [data-testid="stButtonGroup"] > div { flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
+.st-key-topbar button[data-variant="segmented_control"] {
+  border: 0 !important; background: transparent !important; color: var(--muted) !important; box-shadow: none !important;
+  border-radius: 6px !important; padding: 6px 12px !important; min-height: 0 !important; }
+.st-key-topbar button[data-variant="segmented_control"] p { font-size: 15px; font-weight: 500; }
+.st-key-topbar button[data-variant="segmented_control"]:hover { color: var(--fg) !important; }
+.st-key-topbar button[data-variant="segmented_control"][aria-checked="true"] {
+  background: var(--accent-soft) !important; color: var(--accent) !important; }
+.st-key-topbar [data-testid="stPopover"] button { white-space: nowrap; }
+
+.stApp [data-baseweb="input"], .stApp [data-baseweb="select"] > div, .stApp [data-baseweb="textarea"] { background: var(--surface) !important; }
+/* cards, chips, small type */
+[data-testid="stVerticalBlockBorderWrapper"] { background: var(--surface); border-color: var(--line) !important; border-radius: 6px; }
+.aim-eyebrow { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.aim-sub { color: var(--muted); margin: 2px 0 12px; }
+.aim-tk { font-family: var(--font-mono); font-weight: 500; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.aim-title { font-family: var(--font-head); font-weight: 600; font-size: 17px; color: var(--fg); display: flex; gap: 8px;
+  align-items: baseline; flex-wrap: wrap; margin-bottom: 4px; }
+.aim-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; vertical-align: middle; }
+.aim-chip { display: inline-flex; align-items: center; font-size: 12px; font-weight: 500; padding: 2px 8px; border-radius: 99px;
+  background: var(--surface-2); color: var(--muted); white-space: nowrap; font-family: var(--font-body); }
+.aim-chip.good { background: var(--good-soft); color: var(--good); } .aim-chip.warn { background: var(--warn-soft); color: var(--warn); }
+.aim-chip.bad { background: var(--bad-soft); color: var(--bad); } .aim-chip.accent { background: var(--accent-soft); color: var(--accent); }
+.aim-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 13px; }
+.aim-meta b { color: var(--fg); font-weight: 600; }
+.aim-snip { color: var(--muted); font-size: 13px; margin-top: 6px; }
+.aim-snip strong { color: var(--fg); background: var(--accent-soft); font-weight: 500; padding: 0 2px; border-radius: 3px; }
+.aim-foot { color: var(--muted); font-size: 12px; margin-top: 48px; border-top: 1px solid var(--line); padding-top: 12px; }
+
+/* tabs inside a stock page */
+.stTabs [data-baseweb="tab-list"] { gap: 4px; border-bottom: 1px solid var(--line); }
+.stTabs [data-baseweb="tab"] { font-weight: 500; color: var(--muted); }
+.stTabs [aria-selected="true"] { color: var(--accent) !important; }
+[data-testid="stMetricValue"] { font-family: var(--font-head); font-weight: 600; }
+[data-testid="stMetricLabel"] p { font-family: var(--font-mono); font-size: 11px !important; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+</style>
+"""
+
+
+def inject() -> None:
+    st.html(CSS)
+
+
+def esc(x) -> str:
+    return html.escape(str(x if x is not None else ""))
+
+
+def chip(text, tone: str = "") -> str:
+    return f'<span class="aim-chip {tone}">{esc(text)}</span>'
+
+
+def added_chip(added: str | None, kind: str = "pitch") -> str:
+    if not added:
+        return ""
+    word = ("Added" if kind == "pitch" else "Kept") if added == "Yes" else ("Not added" if kind == "pitch" else "Not kept")
+    return chip(word, "good" if added == "Yes" else "bad")
+
+
+def page_head(title: str, sub: str = "", eyebrow: str = "") -> None:
+    parts = []
+    if eyebrow:
+        parts.append(f'<div class="aim-eyebrow">{esc(eyebrow)}</div>')
+    parts.append(f"<h1 style='margin:2px 0 0'>{esc(title)}</h1>")
+    if sub:
+        parts.append(f'<p class="aim-sub">{sub}</p>')
+    st.markdown("".join(parts), unsafe_allow_html=True)

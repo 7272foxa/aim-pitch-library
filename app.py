@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -28,9 +29,9 @@ try:
 except Exception:  # noqa: BLE001 - having no secrets file locally is normal
     pass
 
-from pitchlib import aifile, cloud, db, extract, ingest, market, report, search  # noqa: E402
+from pitchlib import aifile, cloud, db, extract, ingest, market, report, search, ui  # noqa: E402
 
-st.set_page_config(page_title="AIM Pitch Library", page_icon="📈", layout="wide")
+st.set_page_config(page_title="AIM Pitch Library", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 try:
     db.init()
 except cloud.CloudError as _e:
@@ -140,37 +141,53 @@ def fmt_price(v, cur=None):
     return f"{v:,.2f} {cur or ''}".strip()
 
 
-with st.sidebar:
-    st.title("📈 AIM Pitch Library")
-    st.radio("Go to", PAGES, key="nav",
-             on_change=lambda: st.session_state.update(page=st.session_state.nav))
-    st.divider()
-    st.caption("No API key needed: the AI reading is done in each student's own chatbot with the "
-               "library's prompt (see **AI prompts**).")
-    if EDITOR_CODE:
-        if is_editor():
-            st.success(f"Editing as **{st.session_state.editor}**")
-            if st.button("Stop editing"):
-                st.session_state.editor = None
+ui.inject()
+SHORT = {"Upload a pitch": "Upload", "Weekly report": "Report"}
+
+
+def _nav_changed():
+    if st.session_state.nav:
+        st.session_state.page = st.session_state.nav
+    else:  # clicking the current tab again would clear it; keep the page
+        st.session_state.nav = st.session_state.page
+
+
+def _editor_box():
+    if is_editor():
+        st.caption(f"Editing as **{st.session_state.editor}**")
+        if st.button("Stop editing", key="stop_edit"):
+            st.session_state.editor = None
+            st.rerun()
+        return
+    with st.form("editor_login", border=False):
+        st.caption("Viewing only. Editors (upload, edit KPIs, reports) enter the club's editor code.")
+        nm = st.text_input("Your name", value=_signed_in_email())
+        code = st.text_input("Editor code", type="password")
+        if st.form_submit_button("Start editing", type="primary"):
+            if code.strip() == EDITOR_CODE and nm.strip():
+                st.session_state.editor = nm.strip()
+                db.log(nm.strip(), "signed in as editor")
                 st.rerun()
-        else:
-            with st.form("editor_login"):
-                st.caption("Viewing only. Editors (upload, edit KPIs, reports) enter the club's editor code.")
-                nm = st.text_input("Your name", value=_signed_in_email())
-                code = st.text_input("Editor code", type="password")
-                if st.form_submit_button("Start editing"):
-                    if code.strip() == EDITOR_CODE and nm.strip():
-                        st.session_state.editor = nm.strip()
-                        db.log(nm.strip(), "signed in as editor")
-                        st.rerun()
-                    else:
-                        st.error("Enter your name and the right code.")
-    if cloud.enabled():
-        st.caption("Saved permanently to the club's Supabase storage, with a daily backup.")
-    elif os.environ.get("PITCHLIB_DEMO") == "1":
-        st.info("Demo site: uploads are wiped whenever the app restarts or sleeps. Keep your originals.")
+            else:
+                st.error("Enter your name and the right code.")
+
+
+with st.container(key="topbar"):
+    where = "club library" if cloud.enabled() else (
+        "demo" if os.environ.get("PITCHLIB_DEMO") == "1" else "this computer")
+    if EDITOR_CODE:
+        c_brand, c_nav, c_ed = st.columns([3.2, 7.6, 1.3], vertical_alignment="center")
     else:
-        st.caption(f"Data folder: `{db.DATA_DIR}`")
+        c_brand, c_nav = st.columns([3.2, 8.8], vertical_alignment="center")
+    c_brand.markdown(f'<div class="aim-brand">AIM Pitch Library<small>{ui.esc(where)}</small></div>',
+                     unsafe_allow_html=True)
+    if st.session_state.nav not in PAGES:
+        st.session_state.nav = st.session_state.page
+    c_nav.segmented_control("Go to", PAGES, key="nav", format_func=lambda x: SHORT.get(x, x),
+                            on_change=_nav_changed, label_visibility="collapsed")
+    if EDITOR_CODE:
+        with c_ed.popover("✎ Editing" if is_editor() else "Sign in", use_container_width=True):
+            _editor_box()
 
 page = st.session_state.page
 
@@ -178,7 +195,21 @@ page = st.session_state.page
 # ================================================================== AI pitch file helpers
 def prompt_box(kind: str, key: str):
     """The copy-paste prompt, with the steps a student follows."""
-    label = "revisit" if kind == "revisit" else "pitch"
+    label = {"revisit": "revisit", "bulk": "bulk"}.get(kind, "pitch")
+    if kind == "bulk":
+        st.markdown(
+            "1. Open your own AI chatbot (ChatGPT, Claude, Gemini, Copilot…) in a **new chat**.\n"
+            "2. Attach the **.zip** (or several pitches' files at once) and paste the prompt below. Name files or folders "
+            "with the ticker and date, e.g. `NVDA/2024-03-15/writeup.pdf`, so the chatbot can group them. If it can't "
+            "open a .zip, attach the files directly.\n"
+            "3. Save the reply (`bulk_aim.json`, or copy the code block). If it lists groups under *not_done*, reply "
+            "\"continue\" and save that reply too. About 3 to 5 pitches per chat works best.\n"
+            "4. In **Bulk upload**, add the same .zip or files **plus** the reply file(s) and import. Each entry is "
+            "matched to its pitch by ticker, type and date.")
+        st.code(aifile.prompt_text(kind), language="text")
+        st.download_button("Download the bulk prompt (.txt)", aifile.prompt_text(kind).encode(),
+                           file_name="AIM_bulk_prompt.txt", key=f"dlp_{key}")
+        return
     st.markdown(
         f"1. Open your own AI chatbot (ChatGPT, Claude, Gemini, Copilot…) in a **new chat**.\n"
         f"2. Attach the {label} files (write-up, model, deck) and paste the prompt below (use the copy icon).\n"
@@ -226,45 +257,63 @@ def ai_import_box(p, expanded=False):
 
 # ================================================================== SEARCH
 def page_search():
-    st.header("Search pitches")
-    st.caption("Search by company name or ticker, industry, sector, or any keyword or theme "
-               "(e.g. *pricing power*, *\"AI buildout\"*). Quote a phrase to match it exactly.")
+    ui.page_head("Search pitches", "Search by company or ticker, industry, sector, or any keyword or theme "
+                 "(e.g. <i>pricing power</i>, <i>\"AI buildout\"</i>). Quote a phrase to match it exactly.")
+    if not db.all_stocks():
+        with st.container(border=True):
+            st.markdown("<div style='text-align:center;padding:16px 0 4px'><h3>The library is empty</h3>"
+                        "<p class='aim-sub'>Add the first pitch with <b>Upload</b>, or load the history with "
+                        "<b>Bulk upload</b> (files, a .zip, or a whole folder).</p></div>", unsafe_allow_html=True)
+            if is_editor():
+                _, a, b, _ = st.columns([3, 1.3, 1.3, 3])
+                a.button("Upload a pitch", type="primary", on_click=lambda: _goto("Upload a pitch"), width="stretch")
+                b.button("Bulk upload", on_click=lambda: _goto("Bulk upload"), width="stretch")
+            else:
+                st.caption("Editors can add pitches after signing in with the editor code (top right).")
+        return
     q = st.text_input("Search", placeholder="e.g. NVDA, semiconductors, Healthcare, pricing power",
-                      label_visibility="collapsed")
+                      label_visibility="collapsed", icon=":material/search:")
     sectors = sorted({s["sector"] for s in db.all_stocks() if s.get("sector")})
     c1, c2, c3 = st.columns(3)
     pf = c1.selectbox("Portfolio", ["All"] + list(db.portfolios()))
     sec = c2.selectbox("Sector", ["All"] + sectors)
-    kind = c3.selectbox("Type", ["All", "pitch", "revisit"])
+    kind = c3.selectbox("Type", ["All", "pitch", "revisit"], format_func=lambda k: {"pitch": "Pitches", "revisit": "Revisits"}.get(k, k))
     res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind)
-    if not db.all_stocks():
-        st.info("The library is empty. Start with **Upload a pitch** or **Bulk upload** in the sidebar.")
-        return
-    st.write(f"**{len(res)}** matching pitch{'es' if len(res) != 1 else ''}" + (" (most relevant first)" if q else ""))
+    st.markdown(f'<div class="aim-meta" style="margin:8px 0"><span><b>{len(res)}</b> matching '
+                f'pitch{"es" if len(res) != 1 else ""}{" · most relevant first" if q else ""}</span></div>',
+                unsafe_allow_html=True)
     for i, r in enumerate(res):
         with st.container(border=True):
-            a, b = st.columns([5, 1])
-            kind_lbl = "Revisit" if r["kind"] == "revisit" else "Pitch"
-            a.markdown(f"**{r['ticker']} · {r['name'] or ''}**  \n"
-                       f"{kind_lbl} · {r['pitch_date'] or 'date unknown'} · {r['portfolio'] or ''} · "
-                       f"{r['sector'] or ''} / {r['industry'] or ''}")
-            bits = []
+            a, b = st.columns([6, 1], vertical_alignment="top")
+            kind_chip = ui.chip("Revisit", "warn") if r["kind"] == "revisit" else ui.chip("Pitch", "accent")
+            chips = "".join(filter(None, [kind_chip, ui.chip(r["portfolio"]) if r["portfolio"] else "",
+                                          ui.added_chip(r["added"], r["kind"])]))
+            meta = [f"<span>{ui.esc(r['pitch_date'] or 'date unknown')}</span>"]
             if r["recommendation"]:
-                bits.append(f"Rec: **{r['recommendation']}**")
+                meta.append(f"<span>Rec <b>{ui.esc(r['recommendation'])}</b></span>")
             if r["price_target"] is not None:
-                bits.append(f"PT: **{fmt_price(r['price_target'], r['price_target_currency'])}**")
-            if r["added"]:
-                bits.append(f"Added: **{r['added']}**")
+                meta.append(f"<span>PT <b class='aim-tk'>{ui.esc(fmt_price(r['price_target'], r['price_target_currency']))}</b></span>")
+            if r["sector"] or r["industry"]:
+                meta.append(f"<span>{ui.esc(' / '.join(filter(None, [r['sector'], r['industry']])))}</span>")
             if r["analysts"]:
-                bits.append(f"Analysts: {r['analysts']}")
-            if bits:
-                a.markdown(" · ".join(bits))
+                meta.append(f"<span>{ui.esc(r['analysts'])}</span>")
+            snip = ""
             if r.get("snippet"):
-                a.caption("…" + r["snippet"].replace("\n", " ") + "…")
+                safe = ui.esc(r["snippet"].replace("\n", " "))
+                safe = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", safe)
+                snip = f'<div class="aim-snip">{safe}</div>'
             elif r["exec_summary"]:
-                a.caption(r["exec_summary"][:300] + ("…" if len(r["exec_summary"]) > 300 else ""))
+                snip = f'<div class="aim-snip">{ui.esc(r["exec_summary"][:300])}{"…" if len(r["exec_summary"]) > 300 else ""}</div>'
+            a.markdown(f'<div class="aim-title"><span class="aim-tk">{ui.esc(r["ticker"])}</span>'
+                       f'<span>{ui.esc(r["name"] or "")}</span><span class="aim-chips">{chips}</span></div>'
+                       f'<div class="aim-meta">{"".join(meta)}</div>{snip}', unsafe_allow_html=True)
             with b:
-                open_button(r["ticker"], key=f"s_open_{i}", label="Open stock")
+                open_button(r["ticker"], key=f"s_open_{i}", label="Open")
+
+
+def _goto(page_name: str):
+    st.session_state.page = page_name
+    st.session_state.nav = page_name
 
 
 # ================================================================== STOCK PAGE
@@ -587,8 +636,17 @@ def page_stock():
     originals = [p for p in all_p if p["kind"] == "pitch"]
     revisits = [p for p in all_p if p["kind"] == "revisit"]
 
-    st.header(f"{s['name'] or t} ({t})")
-    st.caption(" · ".join(filter(None, [s["sector"], s["industry"], s["country"], s["currency"]])))
+    latest = originals[0] if originals else (all_p[0] if all_p else None)
+    chips = "".join(filter(None, [
+        ui.chip(latest["portfolio"]) if latest and latest["portfolio"] else "",
+        ui.added_chip(latest["added"], latest["kind"]) if latest else "",
+        ui.chip(f"{len(originals)} pitch{'es' if len(originals) != 1 else ''}", "accent"),
+        ui.chip(f"{len(revisits)} revisit{'s' if len(revisits) != 1 else ''}", "warn") if revisits else "",
+    ]))
+    st.markdown(f'<div class="aim-eyebrow">{ui.esc(" · ".join(filter(None, [s["sector"], s["industry"], s["country"], s["currency"]])))}</div>'
+                f'<h1 style="margin:2px 0 6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">'
+                f'{ui.esc(s["name"] or t)} <span class="aim-tk" style="font-size:18px;color:var(--muted)">{ui.esc(t)}</span></h1>'
+                f'<div class="aim-chips" style="margin-bottom:12px">{chips}</div>', unsafe_allow_html=True)
 
     tabs = st.tabs(["Episode (now)", "Pitch details", "Drivers, risks & KPIs", "Original documents",
                     f"Revisits ({len(revisits)})", "Peers"])
@@ -716,6 +774,8 @@ def page_bulk():
                "are read from file and folder names, e.g. `NVDA/2024-03-15/writeup.pdf` or `NVDA_2024-03-15_deck.pptx`. "
                "Check the table, fix anything wrong, then import. Files with the same ticker, type and date become one pitch. "
                "AI pitch files (.json from the prompt) can go in the same batch: they are matched to their pitch by ticker, type and date.")
+    with st.expander("✨ Make the AI pitch files for the whole batch in one chat (bulk prompt)"):
+        prompt_box("bulk", "bulk_pg")
     c1, c2, c3 = st.columns(3)
     batch_pf = c1.selectbox("Portfolio for this batch", list(db.portfolios()))
     batch_kind = c2.selectbox("Type for this batch", ["pitch", "revisit"],
@@ -808,22 +868,31 @@ def page_bulk():
 
 
 def import_many_ai_files(ai_files: list[tuple[str, bytes]]) -> list[str]:
-    """Match each AI pitch file to its pitch (ticker, type, date) and import it. Returns log lines."""
+    """Match each AI pitch file (or each entry of a bulk file) to its pitch by ticker, type and date and import it.
+    Returns log lines."""
     log = []
     for name, data in ai_files:
-        out, errs, _ = aifile.read(aifile.decode(data))
+        entries, errs, notes = aifile.read_many(aifile.decode(data))
         if errs:
             log.append(f"❌ {name}: " + " ".join(errs))
             continue
-        p, why = ingest.match_ai_file(out)
-        if not p:
-            log.append(f"❌ {name}: {why}")
-            continue
-        errs, wrn = ingest.import_ai_file(p["id"], aifile.decode(data), name)
-        if errs:
-            log.append(f"❌ {name}: " + " ".join(errs))
-        else:
-            log.append(f"✅ {name} → {p['ticker']} {p['kind']} {p['pitch_date'] or ''}" + (f" ({len(wrn)} note(s): " + " ".join(wrn) + ")" if wrn else ""))
+        for n in notes:
+            log.append(f"ℹ️ {name}: {n}")
+        for out, errs, _, raw in entries:
+            label = f"{name} · {raw.get('ticker') or '?'} {raw.get('kind') or ''} {raw.get('pitch_date') or ''}".strip()
+            if errs:
+                log.append(f"❌ {label}: " + " ".join(errs))
+                continue
+            p, why = ingest.match_ai_file(out)
+            if not p:
+                log.append(f"❌ {label}: {why}")
+                continue
+            errs, wrn = ingest.import_ai_file(p["id"], json.dumps(raw), name)
+            if errs:
+                log.append(f"❌ {label}: " + " ".join(errs))
+            else:
+                log.append(f"✅ {label} → {p['ticker']} {p['kind']} {p['pitch_date'] or ''}"
+                           + (f" ({len(wrn)} note(s): " + " ".join(wrn) + ")" if wrn else ""))
     return log
 
 
@@ -871,21 +940,28 @@ def page_prompts():
     st.header("AI prompts")
     st.caption("Any AI chatbot works (ChatGPT, Claude, Gemini, Copilot…), free or paid, school or personal account. "
                "Nothing is tied to one person's account: the prompt and the file it produces belong to the library.")
-    t1, t2, t3 = st.tabs(["New pitch", "PM revisit", "Check a file"])
+    t1, t2, tb, t3 = st.tabs(["New pitch", "PM revisit", "Many pitches (bulk)", "Check a file"])
     with t1:
         prompt_box("pitch", "pp")
     with t2:
         prompt_box("revisit", "pr")
+    with tb:
+        prompt_box("bulk", "pb")
     with t3:
-        st.caption("Check an AI pitch file without saving anything.")
+        st.caption("Check an AI pitch file (single or bulk) without saving anything.")
         text, _ = ai_input("chk")
         if st.button("Check", disabled=not text.strip()):
-            out, errs, wrn = aifile.read(text)
-            show_result(errs, wrn)
-            if out:
-                st.success(f"Valid {out['kind']} file for {out['ticker']}: {len(out['drivers'])} drivers, "
-                           f"{len(out['risks'])} risks, {sum(len(i['kpis']) for i in out['drivers'] + out['risks'])} KPIs, "
-                           f"{len(out['comps'])} comps.")
+            entries, errs, notes = aifile.read_many(text)
+            show_result(errs, notes)
+            for out, e2, w2, raw in entries:
+                label = f"{raw.get('ticker') or '?'} {raw.get('kind') or ''} {raw.get('pitch_date') or ''}"
+                if out:
+                    st.success(f"{label}: valid. {len(out['drivers'])} drivers, {len(out['risks'])} risks, "
+                               f"{sum(len(i['kpis']) for i in out['drivers'] + out['risks'])} KPIs, {len(out['comps'])} comps.")
+                    for w in w2:
+                        st.warning(f"{label}: {w}")
+                else:
+                    st.error(f"{label}: " + " ".join(e2))
 
 
 # ================================================================== SETTINGS
@@ -1043,8 +1119,16 @@ def page_activity():
         st.info("Nothing yet.")
 
 
+def footer():
+    st.markdown('<div class="aim-foot">No API key needed: the AI reading is done in each student\'s own chatbot with '
+                'the library\'s prompts (see AI prompts). '
+                + ("Saved permanently to the club's Supabase storage, with a daily backup." if cloud.enabled()
+                   else f"Data folder: {ui.esc(db.DATA_DIR)}") + '</div>', unsafe_allow_html=True)
+
+
 # One upload of the library per page run, however many changes it made (pushed even if the run ends in st.rerun).
 with db.deferred_push():
     {"Search": page_search, "Stock page": page_stock, "Upload a pitch": page_upload, "Bulk upload": page_bulk,
      "Weekly report": page_report, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
      "Settings": page_settings}[page]()
+footer()
