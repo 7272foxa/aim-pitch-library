@@ -5,6 +5,9 @@ YOUR JOB: read every attached file and reply with ONE JSON object in ONE code bl
 No text before or after the code block. If your tool can create files, ALSO offer it as a downloadable file named
 TICKER_YYYY-MM-DD_aim.json (use the pitch's ticker and date).
 
+If one attached file holds SEVERAL pitches (e.g. a semester's combined write-ups), use only the pages about this
+stock, or better, use the bulk prompt in the library's Bulk upload page, which handles combined files.
+
 RULES
 1. Use only what the attached files say. Do not add drivers, risks, numbers or catalysts from outside knowledge.
    The only exceptions are "company", "sector", "industry" and "website" (the company's main website),
@@ -20,6 +23,9 @@ RULES
    Never name FactSet, Bloomberg, LSEG/Refinitiv, Capital IQ or any other paid source. Name the specific free source
    in "data_source" (e.g. "10-Q segment revenue table", "Yahoo Finance"). Vague ideas like "brand strength" are not KPIs
    unless tied to a number the company or a free source reports.
+   Name each KPI with the words the company itself uses in its 10-Q / 10-K / earnings release (e.g. "Comparable
+   restaurant sales", not "comps"; "Backlog", "Gross margin", "Net new stores"). The library searches the company's
+   new SEC filings for those words every week, so a made-up name will never be found.
 6. "good_direction" is "up", "down" or "stable": which way is good for the thesis.
 6b. Each growth driver gets "themes": 1 to 2 driver types from this list, written exactly as shown, that best
     describe it: "Store / unit growth", "Same-store sales / demand recovery", "Macro tailwind", "Mispricing / valuation gap", "New contracts / customers", "Revenue mix shift", "Margin expansion", "New products / innovation", "Market share gains", "Pricing power", "M&A / corporate action", "Capital returns / balance sheet", "Geographic expansion", "Secular industry trend", "Turnaround / new management".
@@ -32,9 +38,12 @@ RULES
    "portfolio" is the AIM fund the pitch is for: "International" or "Small Cap". A "Micro-Cap" fund counts as "Small Cap". Use what the files say (e.g. "AIM
    International Equity Fund", "Small Cap fund", a slide or header naming the portfolio). If the files don't name it,
    use "International" only when the company's main listing is outside the US; otherwise use null. Never guess.
+   "fund_named" is the fund or portfolio name exactly as the files write it (e.g. "AIM Micro-Cap Fund"), or null.
 9. "pitch_date" is the date the pitch was presented, as YYYY-MM-DD, or null if the files do not say.
 10. "price_target" is the per-share target as a plain number (48.5, not "$48.50"), with its currency in
     "price_target_currency" (USD, EUR, JPY ...). "price_at_pitch" is the share price the pitch used, or null.
+    If the files state two different price targets (e.g. one in the recommendation and another in the valuation),
+    use the one in the recommendation and describe both in "price_target_conflict"; otherwise it is null.
 11. "recommendation" as stated in the pitch (Buy, Sell, Hold, Add, Trim ...).
 12. "exec_summary" is 3 to 5 plain sentences summarizing the investment thesis.
 13. "comps" lists the peer companies from the model's comps / comparable companies table, with Yahoo-style tickers
@@ -54,6 +63,7 @@ FORMAT (replace the example values; keep every key, keep "format" and "kind" exa
   "sector": "Technology",
   "industry": "Communication Equipment",
   "portfolio": "Small Cap",
+  "fund_named": "AIM Small Cap Fund",
   "website": "https://www.zebra.com",
   "pitch_date": "2024-03-15",
   "analysts": ["First Last", "First Last"],
@@ -61,6 +71,7 @@ FORMAT (replace the example values; keep every key, keep "format" and "kind" exa
   "price_target": 48.5,
   "price_target_currency": "USD",
   "price_at_pitch": 34.2,
+  "price_target_conflict": null,
   "exec_summary": "Three to five sentences on the thesis.",
   "catalysts": [
     {"text": "Q3 earnings on Nov 2 should show ...", "source_file": "ZBRA_writeup.pdf", "location": "PAGE 3"}

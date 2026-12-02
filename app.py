@@ -256,7 +256,10 @@ def prompt_box(kind: str, key: str):
             "3. Save the reply (`bulk_aim.json`, or copy the code block). If it lists groups under *not_done*, reply "
             "\"continue\" and save that reply too. About 3 to 5 pitches per chat works best.\n"
             "4. In **Bulk upload**, add the same .zip or files **plus** the reply file(s) and import. Each entry is "
-            "matched to its pitch by ticker, type and date.")
+            "matched to its pitch by ticker, type and date.\n\n"
+            "**One file with several pitches** (e.g. a semester's combined write-ups PDF): attach just that file with "
+            "this prompt, then use **Bulk upload → A combined write-up**. The reply gives each stock's pages, so each "
+            "pitch gets only its own pages.")
         st.code(aifile.prompt_text(kind), language="text")
         st.download_button("Download the bulk prompt (.txt)", aifile.prompt_text(kind).encode(),
                            file_name="AIM_bulk_prompt.txt", key=f"dlp_{key}")
@@ -1200,7 +1203,11 @@ def page_prompts():
     st.header("AI prompts")
     st.caption("Any AI chatbot works (ChatGPT, Claude, Gemini, Copilot…), free or paid, school or personal account. "
                "Nothing is tied to one person's account: the prompt and the file it produces belong to the library.")
-    t1, t2, tb, t3 = st.tabs(["New pitch", "PM revisit", "Many pitches (bulk)", "Check a file"])
+    st.caption("What the prompts ask for: drivers and risks (with driver and risk types for Search and Trends), KPIs "
+               "named the way the company names them in its SEC filings (so the KPI report can find them), price "
+               "target (flagging conflicting ones), portfolio (Micro-Cap counts as Small Cap) and, for combined files, "
+               "each stock's pages. The vote is never taken from the AI: set it when you upload.")
+    t1, t2, tb, t3 = st.tabs(["New pitch", "PM revisit", "Many pitches / combined file (bulk)", "Check a file"])
     with t1:
         prompt_box("pitch", "pp")
     with t2:
