@@ -10,8 +10,10 @@ CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
 :root {
-  --bg: #f6f7f5; --surface: #ffffff; --surface-2: #eef1ee; --line: #d9dfda; --fg: #17201c; --muted: #5a6761;
-  --accent: #0f5c4c; --accent-fg: #ffffff; --accent-soft: #dcebe6;
+  /* Marquette University: blue #003366, gold #FFCC00 */
+  --mu-blue: #003366; --mu-gold: #FFCC00; --mu-gold-deep: #B38F00;
+  --bg: #ffffff; --surface: #ffffff; --surface-2: #f1f4f8; --line: #d5dde7; --fg: #14202e; --muted: #556275;
+  --accent: #003366; --accent-fg: #ffffff; --accent-soft: #e3ebf4;
   --good: #1d7a46; --good-soft: #e1f3e8; --warn: #9a5b00; --warn-soft: #fbefd9; --bad: #b3261e; --bad-soft: #fbe4e2;
   --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-head: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
@@ -30,30 +32,45 @@ code, .stCode, pre { font-family: var(--font-mono) !important; }
 header[data-testid="stHeader"] { display: none !important; }
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] { display: none; }
 
-/* sticky top bar: brand left, tabs right */
-.st-key-topbar { position: sticky; top: 0; z-index: 990; background: var(--surface); margin-bottom: 8px;
-  padding: 8px 0 !important; box-shadow: 0 0 0 100vmax var(--surface), 0 1px 0 100vmax var(--line); clip-path: inset(0 -100vmax -1px); }
+/* sticky top bar in Marquette blue with a gold rule: brand left, tabs right */
+.st-key-topbar { position: sticky; top: 0; z-index: 990; background: var(--mu-blue); margin-bottom: 12px;
+  padding: 8px 0 !important; box-shadow: 0 0 0 100vmax var(--mu-blue), 0 4px 0 100vmax var(--mu-gold); clip-path: inset(0 -100vmax -4px); }
 [data-testid="stToolbar"], [data-testid="stDecoration"] { display: none !important; }
 @media (max-width: 640px) { .st-key-topbar { position: static; } }
 [data-testid="stAppViewContainer"] > section, [data-testid="stMain"] { padding-top: 0 !important; }
 .st-key-topbar [data-testid="stHorizontalBlock"] { align-items: center; }
-.aim-brand { margin-top: -6px; font-family: var(--font-head); font-weight: 700; font-size: 19px; color: var(--fg); white-space: nowrap; line-height: 1.2; }
-.aim-brand small { font-family: var(--font-mono); font-weight: 400; font-size: 11px; color: var(--muted);
+.aim-brand { margin-top: -6px; font-family: var(--font-head); font-weight: 700; font-size: 19px; color: #ffffff; white-space: nowrap; line-height: 1.2; }
+.aim-brand small { font-family: var(--font-mono); font-weight: 400; font-size: 11px; color: var(--mu-gold);
   letter-spacing: .06em; text-transform: uppercase; margin-left: 8px; }
 .st-key-topbar [data-testid="stButtonGroup"] { justify-content: flex-end; }
 .st-key-topbar [data-testid="stElementContainer"] { margin: 0; }
 .st-key-topbar [data-testid="stMarkdownContainer"] p { margin: 0; }
 .st-key-topbar [data-testid="stButtonGroup"] > div { flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
 .st-key-topbar button[data-variant="segmented_control"] {
-  border: 0 !important; background: transparent !important; color: var(--muted) !important; box-shadow: none !important;
+  border: 0 !important; background: transparent !important; color: rgba(255,255,255,.82) !important; box-shadow: none !important;
   border-radius: 6px !important; padding: 6px 12px !important; min-height: 0 !important; }
 .st-key-topbar button[data-variant="segmented_control"] p { font-size: 15px; font-weight: 500; }
-.st-key-topbar button[data-variant="segmented_control"]:hover { color: var(--fg) !important; }
+.st-key-topbar button[data-variant="segmented_control"]:hover { color: #ffffff !important; background: rgba(255,255,255,.08) !important; }
 .st-key-topbar button[data-variant="segmented_control"][aria-checked="true"] {
-  background: var(--accent-soft) !important; color: var(--accent) !important; }
-.st-key-topbar [data-testid="stPopover"] button { white-space: nowrap; }
+  background: var(--mu-gold) !important; color: var(--mu-blue) !important; }
+.st-key-topbar button[data-variant="segmented_control"][aria-checked="true"] p { font-weight: 600; }
+.st-key-topbar [data-testid="stPopover"] button { white-space: nowrap; background: transparent !important;
+  color: #ffffff !important; border-color: rgba(255,255,255,.5) !important; }
+.st-key-topbar [data-testid="stPopover"] button p { color: #ffffff !important; }
+.stButton button[kind="primary"], .stFormSubmitButton button[kind="primaryFormSubmit"], .stDownloadButton button[kind="primary"] {
+  background: var(--mu-blue) !important; border-color: var(--mu-blue) !important; color: #fff !important; }
+.stButton button[kind="primary"]:hover, .stFormSubmitButton button[kind="primaryFormSubmit"]:hover {
+  background: #00264d !important; border-color: var(--mu-gold) !important; }
+.aim-logo { width: 44px; height: 44px; border-radius: 8px; flex: none; background-repeat: no-repeat;
+  background-position: center; background-size: 32px 32px; }
+.aim-logo.sm { width: 24px; height: 24px; border-radius: 4px; background-size: 20px 20px; align-self: center; }
 
-.stApp [data-baseweb="input"], .stApp [data-baseweb="select"] > div, .stApp [data-baseweb="textarea"] { background: var(--surface) !important; }
+.stApp [data-baseweb="input"], .stApp [data-baseweb="base-input"], .stApp [data-baseweb="input"] input,
+.stApp [data-baseweb="select"] > div, .stApp [data-baseweb="textarea"], .stApp [data-baseweb="textarea"] textarea,
+.stApp [data-testid="stFileUploaderDropzone"],
+.stApp .stSelectbox div:has(> input), .stApp .stMultiSelect div:has(> input), .stApp .stTextInput div:has(> input),
+.stApp .stDateInput div:has(> input), .stApp .stNumberInput div:has(> input), .stApp .stTextArea div:has(> textarea) { background: #ffffff !important; }
+.stApp [data-baseweb="input"], .stApp [data-baseweb="select"] > div, .stApp [data-baseweb="textarea"] { border: 1px solid var(--line) !important; }
 /* cards, chips, small type */
 [data-testid="stVerticalBlockBorderWrapper"] { background: var(--surface); border-color: var(--line) !important; border-radius: 6px; }
 .aim-eyebrow { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
@@ -76,6 +93,7 @@ header[data-testid="stHeader"] { display: none !important; }
 .stTabs [data-baseweb="tab-list"] { gap: 4px; border-bottom: 1px solid var(--line); }
 .stTabs [data-baseweb="tab"] { font-weight: 500; color: var(--muted); }
 .stTabs [aria-selected="true"] { color: var(--accent) !important; }
+.stTabs [data-baseweb="tab-highlight"] { background-color: var(--mu-gold) !important; height: 3px; }
 [data-testid="stMetricValue"] { font-family: var(--font-head); font-weight: 600; }
 [data-testid="stMetricLabel"] p { font-family: var(--font-mono); font-size: 11px !important; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 </style>
@@ -99,6 +117,24 @@ def added_chip(added: str | None, kind: str = "pitch") -> str:
         return ""
     word = ("Added" if kind == "pitch" else "Kept") if added == "Yes" else ("Not added" if kind == "pitch" else "Not kept")
     return chip(word, "good" if added == "Yes" else "bad")
+
+
+def logo_url(website: str | None, size: int = 128) -> str | None:
+    """The company's site icon via Google's free favicon service (no key). None without a website."""
+    if not website:
+        return None
+    from urllib.parse import urlsplit
+    w = website.strip()
+    host = urlsplit(w if "://" in w else "https://" + w).netloc.lower().removeprefix("www.")
+    return f"https://www.google.com/s2/favicons?domain={host}&sz={size}" if host else None
+
+
+def logo_img(website: str | None, small: bool = False) -> str:
+    u = logo_url(website, 64 if small else 128)
+    if not u:
+        return ""
+    # A background image: if the icon can't load, nothing shows (no broken-image box).
+    return f'<span class="aim-logo{" sm" if small else ""}" style="background-image:url(\'{esc(u)}\')"></span>'
 
 
 def page_head(title: str, sub: str = "", eyebrow: str = "") -> None:

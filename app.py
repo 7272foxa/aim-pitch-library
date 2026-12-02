@@ -187,7 +187,7 @@ with st.container(key="topbar"):
     c_nav.segmented_control("Go to", PAGES, key="nav", format_func=lambda x: SHORT.get(x, x),
                             on_change=_nav_changed, label_visibility="collapsed")
     if EDITOR_CODE:
-        with c_ed.popover("✎ Editing" if is_editor() else "Sign in", use_container_width=True):
+        with c_ed.popover("✎ Editing" if is_editor() else "Sign in", width="stretch"):
             _editor_box()
 
 page = st.session_state.page
@@ -305,7 +305,7 @@ def page_search():
                 snip = f'<div class="aim-snip">{safe}</div>'
             elif r["exec_summary"]:
                 snip = f'<div class="aim-snip">{ui.esc(r["exec_summary"][:300])}{"…" if len(r["exec_summary"]) > 300 else ""}</div>'
-            a.markdown(f'<div class="aim-title"><span class="aim-tk">{ui.esc(r["ticker"])}</span>'
+            a.markdown(f'<div class="aim-title">{ui.logo_img(r.get("website"), small=True)}<span class="aim-tk">{ui.esc(r["ticker"])}</span>'
                        f'<span>{ui.esc(r["name"] or "")}</span><span class="aim-chips">{chips}</span></div>'
                        f'<div class="aim-meta">{"".join(meta)}</div>{snip}', unsafe_allow_html=True)
             with b:
@@ -513,6 +513,33 @@ def doc_list(p):
                 b.caption("file missing")
 
 
+def perf_chart(indexed: pd.DataFrame, ticker: str, bench: str, pitch_date: str):
+    """Fixed chart: x runs from the pitch date to today, y fits the data (not from 0), no pan or zoom."""
+    import altair as alt
+
+    df = indexed.copy()
+    df.index.name = "Date"
+    long = df.reset_index().melt("Date", var_name="Series", value_name="Index").dropna()
+    lo, hi = float(long["Index"].min()), float(long["Index"].max())
+    pad = max((hi - lo) * 0.08, 1.0)
+    x0 = max(pd.Timestamp(pitch_date), long["Date"].min())
+    names = list(df.columns)
+    colors = ["#003366", "#C99700"][: len(names)]  # Marquette blue for the stock, gold for the benchmark
+    base = alt.Chart(long).encode(
+        x=alt.X("Date:T", title=None, scale=alt.Scale(domain=[x0.isoformat(), long["Date"].max().isoformat()], nice=False),
+                axis=alt.Axis(format="%b %Y", labelColor="#556275", grid=False)),
+        y=alt.Y("Index:Q", title="Indexed to 100 at pitch date",
+                scale=alt.Scale(domain=[lo - pad, hi + pad], zero=False, nice=False),
+                axis=alt.Axis(labelColor="#556275", titleColor="#556275", gridColor="#e6ebf1")),
+        color=alt.Color("Series:N", scale=alt.Scale(domain=names, range=colors),
+                        legend=alt.Legend(orient="top", title=None, labelColor="#14202e")),
+    )
+    lines = base.mark_line(strokeWidth=2.2).encode(
+        tooltip=[alt.Tooltip("Date:T", format="%b %d, %Y"), "Series:N", alt.Tooltip("Index:Q", format=".1f")])
+    hundred = alt.Chart(pd.DataFrame({"y": [100]})).mark_rule(color="#9aa6b5", strokeDash=[4, 4]).encode(y="y:Q")
+    return (hundred + lines).properties(height=320)
+
+
 def episode(s, pitch_rows):
     t = s["ticker"]
     info, ierr = c_info(t)
@@ -538,7 +565,7 @@ def episode(s, pitch_rows):
                 upside = anchor["price_target"] / perf["last_price"] - 1
                 st.caption(f"Pitch price target {fmt_price(anchor['price_target'], anchor['price_target_currency'])}: "
                            f"{fmt_pct(upside)} from the latest price (assumes the target is in the trading currency).")
-            st.line_chart(chart, y_label="Indexed to 100 at pitch date")
+            st.altair_chart(perf_chart(chart, t, bench, anchor["pitch_date"]), width="stretch")
             st.caption("Total return using Yahoo adjusted closes, from the first trading day on or after the pitch date "
                        f"({anchor['pitch_date']}). Benchmark: {bench} for the {anchor['portfolio']} portfolio.")
     else:
@@ -644,9 +671,15 @@ def page_stock():
         ui.chip(f"{len(originals)} pitch{'es' if len(originals) != 1 else ''}", "accent"),
         ui.chip(f"{len(revisits)} revisit{'s' if len(revisits) != 1 else ''}", "warn") if revisits else "",
     ]))
-    st.markdown(f'<div class="aim-eyebrow">{ui.esc(" · ".join(filter(None, [s["sector"], s["industry"], s["country"], s["currency"]])))}</div>'
+    if not s.get("website"):
+        _inf, _ = c_info(t)
+        if _inf.get("website"):
+            db.set_website(t, _inf["website"])
+            s["website"] = _inf["website"]
+    st.markdown(f'<div style="display:flex;gap:14px;align-items:center;margin-top:4px">{ui.logo_img(s.get("website"))}<div>'
+                f'<div class="aim-eyebrow">{ui.esc(" · ".join(filter(None, [s["sector"], s["industry"], s["country"], s["currency"]])))}</div>'
                 f'<h1 style="margin:2px 0 6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">'
-                f'{ui.esc(s["name"] or t)} <span class="aim-tk" style="font-size:18px;color:var(--muted)">{ui.esc(t)}</span></h1>'
+                f'{ui.esc(s["name"] or t)} <span class="aim-tk" style="font-size:18px;color:var(--muted)">{ui.esc(t)}</span></h1></div></div>'
                 f'<div class="aim-chips" style="margin-bottom:12px">{chips}</div>', unsafe_allow_html=True)
 
     tabs = st.tabs(["Episode (now)", "Pitch details", "Drivers, risks & KPIs", "Original documents",

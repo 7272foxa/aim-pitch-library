@@ -24,6 +24,8 @@ def ensure_stock(ticker: str, overrides: dict | None = None) -> tuple[dict, str 
         profile = profile or {}
     profile.update({k: v for k, v in (overrides or {}).items() if v})
     db.upsert_stock(ticker, **{k: profile.get(k) for k in ("name", "sector", "industry", "industry_key", "country", "currency")})
+    if profile.get("website"):
+        db.set_website(ticker, profile["website"])
     return db.stock(ticker), err
 
 

@@ -33,6 +33,7 @@ def lookup(ticker: str) -> tuple[dict | None, str | None]:
         "industry_key": info.get("industryKey"),
         "country": info.get("country"),
         "currency": info.get("currency"),
+        "website": info.get("website"),
     }, None
 
 

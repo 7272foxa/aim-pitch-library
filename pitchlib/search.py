@@ -30,7 +30,7 @@ def search(q: str, portfolio: str | None = None, sector: str | None = None, kind
 
     base = """SELECT p.id AS pitch_id, p.ticker, p.kind, p.portfolio, p.pitch_date, p.recommendation, p.price_target,
                      p.price_target_currency, p.added, p.analysts, p.exec_summary, p.extraction_status,
-                     s.name, s.sector, s.industry"""
+                     s.name, s.sector, s.industry, s.website"""
     if not q:
         return db.rows(base + f""", 0 AS score, '' AS snippet FROM pitches p JOIN stocks s ON s.ticker=p.ticker
                        WHERE 1=1 {where} ORDER BY COALESCE(p.pitch_date, p.created_at) DESC""", params)

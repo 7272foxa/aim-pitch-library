@@ -148,6 +148,9 @@ def init() -> None:
         _ready = True
     with connect() as c:
         c.executescript(SCHEMA)
+        cols = {r[1] for r in c.execute("PRAGMA table_info(stocks)")}
+        if "website" not in cols:  # added Dec 2026 for company logos
+            c.execute("ALTER TABLE stocks ADD COLUMN website TEXT")
         for name, bench in DEFAULT_PORTFOLIOS:
             c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark) VALUES (?, ?)", (name, bench))
 
@@ -211,6 +214,10 @@ def upsert_stock(ticker: str, name=None, sector=None, industry=None, industry_ke
             "INSERT INTO stocks(ticker, name, sector, industry, industry_key, country, currency) VALUES (?,?,?,?,?,?,?)",
             (ticker, name, sector, industry, industry_key, country, currency),
         )
+
+
+def set_website(ticker: str, website: str) -> None:
+    execute("UPDATE stocks SET website=? WHERE ticker=? AND (website IS NULL OR website='')", (website, ticker.upper()))
 
 
 def stock(ticker: str) -> dict | None:
