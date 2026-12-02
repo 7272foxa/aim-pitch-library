@@ -6,6 +6,10 @@ of a stock the fund already pitched (file or folder names usually contain "revis
 STEP 1 - GROUP THE FILES. Work out which files belong together: one group per stock and date (the ticker and date are
 usually in the file or folder names, e.g. NVDA/2024-03-15/writeup.pdf or NVDA_2024-03-15_deck.pptx; otherwise read
 the documents). Each group is one pitch ("kind": "pitch") or one revisit ("kind": "revisit").
+COMBINED FILES: one file can hold SEVERAL pitches (e.g. a semester's "Equity Fund Reports" PDF with a cover page listing
+each presenter, company, ticker and page). Make ONE ENTRY PER STOCK in such a file, using only that stock's pages, and
+give "pages": the range of that stock's pages counted in the PDF itself (the file's first page is 1, so a cover page
+shifts the printed page numbers), e.g. "3-5". For a file that holds only one pitch, "pages" is null.
 
 STEP 2 - ONE ENTRY PER GROUP. For every group, fill in one entry in exactly the format below. Use only that group's files.
 
@@ -44,10 +48,13 @@ RULES FOR EVERY ENTRY
    "portfolio" is the AIM fund the pitch or revisit is for: "International" or "Small Cap". Use what the files say (e.g. "AIM
    International Equity Fund", "Small Cap fund", a slide or header naming the portfolio). If the files don't name it,
    use "International" only when the company's main listing is outside the US; otherwise use null. Never guess.
+   "fund_named" is the fund or portfolio name exactly as the file writes it (e.g. "AIM Micro-Cap Fund"), or null.
 9. "pitch_date" is the date the pitch (or the revisit) was presented, as YYYY-MM-DD, or null if the files do not say.
    For a revisit also give "thesis_status": "intact", "weakened", "broken" or "changed" (the PM team's view).
 10. "price_target" is the per-share target as a plain number (48.5, not "$48.50"), with its currency in
     "price_target_currency" (USD, EUR, JPY ...). "price_at_pitch" is the share price the pitch used, or null.
+    If the pitch states two different price targets (e.g. one in the recommendation and another in the valuation),
+    use the one in the recommendation and describe both in "price_target_conflict"; otherwise it is null.
 11. "recommendation" as stated in the pitch (Buy, Sell, Hold, Add, Trim ...).
 12. "exec_summary" is 3 to 5 plain sentences summarizing the investment thesis (for a revisit: what changed since the
     pitch and whether the thesis still holds).
@@ -68,6 +75,8 @@ FORMAT OF ONE ENTRY (replace the example values; keep every key; "format" stays 
   "sector": "Technology",
   "industry": "Communication Equipment",
   "portfolio": "Small Cap",
+  "fund_named": "AIM Small Cap Fund",
+  "pages": null,
   "website": "https://www.zebra.com",
   "pitch_date": "2024-03-15",
   "analysts": ["First Last", "First Last"],
@@ -75,6 +84,7 @@ FORMAT OF ONE ENTRY (replace the example values; keep every key; "format" stays 
   "price_target": 48.5,
   "price_target_currency": "USD",
   "price_at_pitch": 34.2,
+  "price_target_conflict": null,
   "exec_summary": "Three to five sentences on the thesis.",
   "catalysts": [
     {"text": "Q3 earnings on Nov 2 should show ...", "source_file": "ZBRA_writeup.pdf", "location": "PAGE 3"}

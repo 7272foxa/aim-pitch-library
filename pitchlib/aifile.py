@@ -238,6 +238,9 @@ def validate(raw, expect_ticker: str | None = None, expect_kind: str | None = No
         if e:
             errors.append(f'"{key}" {e}.')
     out["price_target_currency"] = (_s(raw.get("price_target_currency")).upper() or None)
+    if _s(raw.get("price_target_conflict")):
+        warns.append(f"Two price targets in the pitch: {_s(raw.get('price_target_conflict'))} "
+                     "Check which one is right and fix it on the stock page if needed.")
     if out["price_target"] is None and kind == "pitch" and not any('"price_target"' in x for x in errors):
         warns.append("No price target in the file. Every pitch should have one: check the write-up or model, then add it "
                      "by hand on the stock page if the AI missed it.")

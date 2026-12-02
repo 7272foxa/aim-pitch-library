@@ -29,7 +29,7 @@ try:
 except Exception:  # noqa: BLE001 - having no secrets file locally is normal
     pass
 
-from pitchlib import themes, trends, aifile, cloud, db, extract, ingest, market, report, search, ui  # noqa: E402
+from pitchlib import themes, trends, split, aifile, cloud, db, extract, ingest, market, report, search, ui  # noqa: E402
 
 st.set_page_config(page_title="AIM Pitch Library", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 try:
@@ -928,8 +928,102 @@ def page_upload():
 
 
 # ================================================================== BULK UPLOAD
+def page_combined():
+    """A combined write-up: one PDF (or Word file) holding several pitches, e.g. a semester's Equity Fund Reports."""
+    st.caption("For a file that holds several pitches (e.g. a semester's *Equity Fund Reports* PDF). The library splits "
+               "it so each stock gets only its own pages as its original document.")
+    st.markdown("**1. Upload the combined file**")
+    up = st.file_uploader("Combined write-up", type=["pdf", "docx"], key="comb_file")
+    st.markdown("**2. Make the AI file:** attach the combined file to a new chat in your chatbot with the bulk prompt "
+                "below. It returns one entry per stock, with each stock's pages.")
+    with st.expander("✨ Bulk prompt"):
+        prompt_box("bulk", "comb_pg")
+    ai = st.file_uploader("**3. Upload the chatbot's reply** (.json or .txt)", type=["json", "txt"], key="comb_ai")
+    if not up or not ai:
+        return
+    data = up.getvalue()
+    is_pdf = up.name.lower().endswith(".pdf")
+    n_pages = split.page_count(data) if is_pdf else 0
+    entries, errs, notes = aifile.read_many(aifile.decode(ai.getvalue()))
+    if errs:
+        show_result(errs, [])
+        return
+    for n in notes:
+        st.info(n)
+    pfs = list(db.portfolios())
+    rows = []
+    for out, e, w, raw in entries:
+        t = (raw.get("ticker") or "").strip().upper()
+        rows.append({"Import": not e, "Ticker": t, "Company": raw.get("company") or "",
+                     "Type": raw.get("kind") or "pitch", "Date": raw.get("pitch_date") or "",
+                     "Fund named in file": raw.get("fund_named") or "",
+                     "Portfolio": (out or {}).get("portfolio") or "",
+                     "Pages": str(raw.get("pages") or ""),
+                     "Added?": "", "Check": " ".join(e) if e else (" ".join(w) if w else "OK")})
+    st.markdown(f"**4. Check the {len(rows)} pitches found**" + (f" (the file has {n_pages} pages)" if n_pages else ""))
+    st.caption("Set the portfolio and the vote for each one. The write-ups don't record whether a stock got in, "
+               "so 'Added?' is blank until you fill it in. 'Pages' is the range inside this file (the cover is page 1).")
+    edited = st.data_editor(
+        pd.DataFrame(rows), hide_index=True, width="stretch", key=f"comb_tbl_{up.name}_{ai.name}",
+        disabled=["Check", "Fund named in file"],
+        column_config={
+            "Import": st.column_config.CheckboxColumn(width="small"),
+            "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], width="small"),
+            "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
+            "Added?": st.column_config.SelectboxColumn(options=["", "Yes", "No"], width="small"),
+            "Check": st.column_config.TextColumn(width="large"),
+        })
+    if is_pdf:
+        bad = [r["Ticker"] for _, r in edited.iterrows() if r["Import"] and not split.parse_pages(r["Pages"], n_pages)]
+        if bad:
+            st.warning("No usable page range for: " + ", ".join(bad) + ". They will get the whole file.")
+    if not st.button("Create these pitches", type="primary"):
+        return
+    log = []
+    by_t = {(raw.get("ticker") or "").strip().upper(): (out, raw) for out, _, _, raw in entries}
+    stem = up.name.rsplit(".", 1)[0]
+    with db.deferred_push():
+        for _, r in edited.iterrows():
+            t = (r["Ticker"] or "").strip().upper()
+            if not r["Import"] or not t or t not in by_t:
+                continue
+            out, raw = by_t[t]
+            raw = dict(raw, ticker=t, kind=r["Type"], pitch_date=r["Date"] or None,
+                       portfolio=r["Portfolio"] or raw.get("portfolio"))
+            date = r["Date"] or None
+            piece, note = (split.pdf_pages(data, r["Pages"]) if is_pdf else (None, "not a PDF"))
+            fname = f"{t}_{date or 'undated'}_{stem}.pdf" if piece else up.name
+            ingest.ensure_stock(t, {"name": raw.get("company"), "sector": raw.get("sector"), "industry": raw.get("industry")})
+            existing = ingest.find_pitch(t, r["Type"], date)
+            if existing:
+                pid = existing["id"]
+                ingest.add_files(pid, [(fname, piece or data)])
+                upd = {k: v for k, v in (("portfolio", r["Portfolio"]), ("added", r["Added?"])) if v}
+                if upd:
+                    db.update_pitch(pid, **upd)
+            else:
+                pid, _ = ingest.add_pitch(t, r["Type"], r["Portfolio"] or None, date, r["Added?"] or None,
+                                          [(fname, piece or data)])
+            e2, w2 = ingest.import_ai_file(pid, json.dumps(raw), f"{t}_ai_from_{stem}.json")
+            db.log(who(), "imported from combined write-up", t, f"{up.name} ({note})")
+            log.append((("❌ " if e2 else "✅ ") + f"{t} {r['Type']} {date or ''}: "
+                       + (" ".join(e2) if e2 else ("added to the existing pitch" if existing else "created"))
+                       + (f" · {note}" if piece else " · whole file attached"), w2))
+    for line, notes_ in log:
+        st.write(line)
+        if notes_:
+            with st.expander(f"{len(notes_)} note(s) to check"):
+                st.markdown("\n".join(f"- {n}" for n in notes_))
+    st.success("Done. Open each stock from Search to check it.")
+
+
 def page_bulk():
     st.header("Bulk upload")
+    mode = st.segmented_control("What are you uploading?", ["Separate files for each pitch", "A combined write-up (several pitches in one file)"],
+                                default="Separate files for each pitch", key="bulk_mode")
+    if mode and mode.startswith("A combined"):
+        page_combined()
+        return
     st.caption("Load the pitch history, or add new material to stocks already in the library. "
                "Upload loose files, .zip archives (folders inside are kept) or a whole folder. The ticker and date "
                "are read from file and folder names, e.g. `NVDA/2024-03-15/writeup.pdf` or `NVDA_2024-03-15_deck.pptx`. "
