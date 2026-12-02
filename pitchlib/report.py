@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from email.message import EmailMessage
 from pathlib import Path
 
-from . import aifile, db, market
+from . import aifile, db, market, sec
 
 PROMPT_FILE = Path(__file__).resolve().parent.parent / "prompts" / "report_prompt.txt"
 FLAGS = ("supports", "challenges", "neutral")
@@ -128,7 +128,7 @@ def google_news(query: str, days: int = 7, n: int = 10) -> list[dict]:
 
 
 def gather(tickers: list[str], days: int = 7, per_kpi_search: bool = True, max_kpi_searches: int = 8,
-           progress=None) -> dict:
+           progress=None, use_sec: bool = True) -> dict:
     """The KPI news pack. For each stock: its drivers/risks and KPIs, the KPI's current value when Yahoo measures
     it, and recent headlines. Headlines come from Yahoo Finance and Google News (company search, plus one search
     per KPI combining the company name with the KPI's key words). Each headline is matched to the KPIs whose
@@ -193,7 +193,23 @@ def gather(tickers: list[str], days: int = 7, per_kpi_search: bool = True, max_k
             for j in matched:
                 kpis[j]["news"].append(x["id"])
             x.pop("found_for", None)
-        stocks.append({"ticker": t, "name": s.get("name") or t, "kpis": kpis, "news": uniq})
+        # what the company's latest SEC filings say about each KPI (whatever the date)
+        filings = []
+        if use_sec and kpis:
+            try:
+                for f in sec.latest_filings(t):
+                    sents = sec.sentences(sec.text_of(f["url"]))
+                    if sents:
+                        filings.append(dict(f, sents=sents))
+            except Exception:  # noqa: BLE001 - a filing problem never stops the report
+                filings = []
+        for k in kpis:
+            k["filings"] = []
+            for f in filings:
+                for q in sec.mentions(f["sents"], k["terms"], _hits):
+                    k["filings"].append({"label": f["label"], "date": f["date"], "url": f["url"], "text": q})
+        stocks.append({"ticker": t, "name": s.get("name") or t, "kpis": kpis, "news": uniq,
+                       "filings": [{k_: v for k_, v in f.items() if k_ != "sents"} for f in filings]})
     if progress:
         progress(len(tickers), len(tickers), "")
     return {"week_of": today.isoformat(), "days": days, "stocks": stocks, "kind": "kpi"}
@@ -209,6 +225,8 @@ def pack_text(pack: dict) -> str:
             for k in s["kpis"]:
                 lines.append(f"- {k['type']} | {k['item']} | {k['kpi']} | {k['good_if']} | {k['source']} | "
                              f"{k.get('value') or 'n/a'} | {', '.join(k.get('news') or []) or 'none'}")
+                for q in k.get("filings") or []:
+                    lines.append(f"    from {q['label']}: \"{q['text']}\"")
         else:
             lines.append("KPIs: none recorded yet (judge against the stock's general thesis)")
         lines.append("Headlines (id | date | publisher | title | link):")
@@ -336,10 +354,10 @@ def build_pdf(pack: dict, summary: dict | None) -> bytes:
     # contents table
     para("At a glance", 12, "B", BLUE, h=6)
     cols = [24, 70, 18, 30, 37]
-    heads = ["Ticker", "Company", "KPIs", "KPIs with news", "Headlines"]
+    heads = ["Ticker", "Company", "KPIs", "KPIs updated", "Headlines"]
     if summary:
         cols = [20, 62, 14, 26, 22, 20]
-        heads = ["Ticker", "Company", "KPIs", "KPIs w/ news", "Supports", "Challenges"]
+        heads = ["Ticker", "Company", "KPIs", "KPIs updated", "Supports", "Challenges"]
     pdf.set_font("Helvetica", "B", 8)
     pdf.set_fill_color(*BLUE)
     pdf.set_text_color(255, 255, 255)
@@ -350,7 +368,7 @@ def build_pdf(pack: dict, summary: dict | None) -> bytes:
     for i, s in enumerate(pack["stocks"]):
         ss = (summary or {}).get("stocks", {}).get(s["ticker"]) or {"items": []}
         vals = [s["ticker"], _latin(s["name"])[:40], str(len(s["kpis"])),
-                str(sum(1 for k in s["kpis"] if k.get("news"))), str(len(s["news"]))]
+                str(sum(1 for k in s["kpis"] if k.get("news") or k.get("filings"))), str(len(s["news"]))]
         if summary:
             vals = vals[:4] + [str(sum(1 for it in ss["items"] if it["flag"] == "supports")),
                                str(sum(1 for it in ss["items"] if it["flag"] == "challenges"))]
@@ -367,6 +385,9 @@ def build_pdf(pack: dict, summary: dict | None) -> bytes:
         para(f"{t}  {s['name']}", 15, "B", BLUE, h=8)
         rule(GOLD, 0.8)
         pdf.ln(2)
+        if s.get("filings"):
+            para("SEC filings read: " + "; ".join(f["label"] for f in s["filings"]), 8, "", GREY, h=4)
+            pdf.ln(1)
         news = {x["id"]: x for x in s["news"]}
         ss = (summary or {}).get("stocks", {}).get(t)
         flags = {it["id"]: it for it in (ss or {}).get("items", [])}
@@ -394,8 +415,15 @@ def build_pdf(pack: dict, summary: dict | None) -> bytes:
                 para(f"KPI: {k['kpi']}", 9.5, "B", BLUE, h=4.8, indent=3)
                 if any(bits):
                     para("   ".join(b for b in bits if b), 8, "", GREY, h=4, indent=3)
+                for q in k.get("filings") or []:
+                    para(f"{q['label']}:", 8, "B", (20, 32, 46), h=4, indent=6)
+                    para(f'"{q["text"]}"', 8.5, "I", (40, 40, 40), h=4.2, indent=8)
+                    link(q.get("url"), 8)
                 ids = [i for i in (k.get("news") or []) if i in news]
-                if not ids:
+                if not ids and not k.get("filings"):
+                    para("Not mentioned in the latest filings, and no news on it in this window.", 8, "I",
+                         (130, 130, 130), h=4, indent=6)
+                elif not ids:
                     para("No news on this KPI in this window.", 8, "I", (130, 130, 130), h=4, indent=6)
                 for i in ids[:6]:
                     headline(news[i], flags.get(i), indent=6)
@@ -411,7 +439,8 @@ def build_pdf(pack: dict, summary: dict | None) -> bytes:
         elif not s["news"]:
             para("No news found in this window.", 9, "I", GREY)
     pdf.ln(4)
-    note = ("Headlines and links come from Yahoo Finance and Google News, matched to each KPI by its key words; "
+    note = ("Filing quotes come from each company's latest SEC filings (EDGAR); "
+            "headlines and links come from Yahoo Finance and Google News, matched to each KPI by its key words; "
             "current values come from Yahoo Finance where the KPI is measurable there. ")
     note += ("Summaries and supports/challenges flags were written by an AI chatbot from this news pack and checked "
              "against it. " if summary else "No AI summary was added, so headlines are not judged as good or bad. ")

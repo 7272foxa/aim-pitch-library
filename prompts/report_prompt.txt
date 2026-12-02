@@ -1,7 +1,8 @@
 You are helping write the KPI tracking report for the AIM Pitch Library, a student-run investment fund's tool.
 Below is a NEWS PACK: for each stock, the growth drivers and risks from its pitch, the KPIs that track them (with the
 current value where known, and the ids of headlines that were matched to each KPI by key words), and recent news
-headlines (each with an id like NVDA-3). Key-word matches can be wrong: judge each one yourself.
+headlines (each with an id like NVDA-3). Key-word matches can be wrong: judge each one yourself. Lines starting "from 10-Q ..." or "from Earnings release ..."
+quote the company's latest SEC filings about that KPI; use them in the summaries (they have no headline id).
 
 YOUR JOB: reply with ONE JSON object in ONE code block, in exactly the format below. No text before or after it.
 

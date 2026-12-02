@@ -1405,7 +1405,7 @@ def build_kpi_report(tickers: list[str], days: int) -> None:
 def page_report():
     ui.page_head("KPI tracking report",
                  "One button: every stock the fund <b>added</b>, its growth drivers and risks, the KPIs that track "
-                 "them, and recent news on each KPI, as a PDF.", "Portfolio")
+                 "them, what the latest SEC filings say about each KPI, and recent news on it, as a PDF.", "Portfolio")
     hold = [h["ticker"] for h in report.holdings()]
     if is_editor():
         with st.container(border=True):
@@ -1421,8 +1421,8 @@ def page_report():
             if st.button(f"Build KPI report ({len(pick)} stocks)", type="primary", disabled=not pick):
                 build_kpi_report(pick, days)
                 st.rerun()
-            st.caption("Takes about 5 to 10 seconds per stock. News comes from Google News and Yahoo Finance; "
-                       "no API key is needed.")
+            st.caption("Takes about 10 to 15 seconds per stock. KPI updates come from each company's latest SEC "
+                       "filings (10-Q / 10-K / earnings release) and from Google News and Yahoo Finance; no API key is needed.")
     r = report.latest()
     if not r or not r["pack"]:
         st.info("No report yet." + (" Press Build KPI report to make the first one." if is_editor()
@@ -1432,7 +1432,8 @@ def page_report():
     n_news = sum(len(x["news"]) for x in pack["stocks"])
     n_kpi = sum(len(x["kpis"]) for x in pack["stocks"])
     st.subheader(f"Latest report: {r['week_of']}")
-    st.caption(f"Built by {r['created_by']} · {len(pack['stocks'])} stocks · {n_kpi} KPIs · {n_news} headlines · "
+    n_fil = sum(1 for x in pack["stocks"] for k in x["kpis"] if k.get("filings"))
+    st.caption(f"Built by {r['created_by']} · {len(pack['stocks'])} stocks · {n_kpi} KPIs · {n_fil} found in SEC filings · {n_news} headlines · "
                + ("AI flags added" if r["summary"] else "no AI flags (optional)"))
     pdf = c_report_pdf(r["id"], r["path"], r["pack_json"], r["summary_json"])
     a, b = st.columns(2)
@@ -1489,8 +1490,10 @@ def page_report():
         ss = (r["summary"] or {}).get("stocks", {}).get(s_["ticker"]) or {}
         flags = {it["id"]: it for it in ss.get("items", [])}
         news = {x["id"]: x for x in s_["news"]}
-        with_news = sum(1 for k in s_["kpis"] if k.get("news"))
-        with st.expander(f"{s_['ticker']} · {s_['name']} · {len(s_['kpis'])} KPIs, {with_news} with news"):
+        with_news = sum(1 for k in s_["kpis"] if k.get("news") or k.get("filings"))
+        with st.expander(f"{s_['ticker']} · {s_['name']} · {len(s_['kpis'])} KPIs, {with_news} with updates"):
+            if s_.get("filings"):
+                st.caption("SEC filings read: " + " · ".join(f"[{f['label']}]({f['url']})" for f in s_["filings"]))
             if ss.get("summary"):
                 st.write(ss["summary"])
 
@@ -1513,9 +1516,13 @@ def page_report():
                                                   f"now {k['value']}" if k.get("value") else ""] if b)
                     html.append(f"<div style='margin:6px 0 2px 8px'><b style='color:var(--mu-blue)'>{ui.esc(k['kpi'])}</b>"
                                 f" <span style='color:var(--muted);font-size:12px'>{ui.esc(meta)}</span></div>")
+                    for q in k.get("filings") or []:
+                        html.append(f"<div style='margin:2px 0 6px 18px;font-size:14px'><span style='font-size:12px;"
+                                    f"color:var(--muted)'><a href='{ui.esc(q['url'])}' target='_blank'>{ui.esc(q['label'])}</a></span>"
+                                    f"<br><i>“{ui.esc(q['text'])}”</i></div>")
                     ids = [i for i in (k.get("news") or []) if i in news]
-                    if not ids:
-                        html.append("<div style='margin:0 0 4px 18px;color:var(--muted);font-size:13px'>No news on this KPI.</div>")
+                    if not ids and not k.get("filings"):
+                        html.append("<div style='margin:0 0 4px 18px;color:var(--muted);font-size:13px'>Not in the latest filings; no news.</div>")
                     for i in ids[:6]:
                         html.append(line(news[i]))
                         used.add(i)
