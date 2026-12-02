@@ -133,10 +133,38 @@ def measure(ticker: str, key: str, info: dict | None = None, tk=None) -> tuple[s
 
 
 def info(ticker: str) -> tuple[dict, str | None]:
+    """Yahoo's detailed quote data. Retried, because Yahoo often throttles shared cloud servers for a moment."""
+    import time
+    last = "no data returned"
+    for attempt in range(2):
+        try:
+            data = _yf().Ticker(ticker).info or {}
+            if len(data) > 5:  # a throttled reply comes back nearly empty
+                return data, None
+        except Exception as e:  # noqa: BLE001
+            last = str(e)
+        if attempt == 0:
+            time.sleep(1.5)
+    return {}, f"Yahoo's detailed data for {ticker} is unavailable right now ({last[:120]}). Showing basic quote data instead."
+
+
+def quick(ticker: str) -> dict:
+    """Basic quote numbers from Yahoo's chart data (a lighter endpoint that is rarely throttled)."""
     try:
-        return _yf().Ticker(ticker).info or {}, None
-    except Exception as e:  # noqa: BLE001
-        return {}, f"Yahoo Finance request failed: {e}"
+        fi = _yf().Ticker(ticker).fast_info
+        out = {}
+        for key, label in (("last_price", "Share price"), ("market_cap", "Market cap"), ("year_high", "52-week high"),
+                           ("year_low", "52-week low"), ("fifty_day_average", "50-day average"),
+                           ("two_hundred_day_average", "200-day average")):
+            try:
+                v = _clean(fi[key])
+            except Exception:  # noqa: BLE001
+                v = None
+            if v is not None:
+                out[label] = _num(v)
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 # ---------------------------------------------------------------- performance since pitch date

@@ -115,6 +115,8 @@ def import_ai_file(pitch_id: int, text: str, filename: str = "ai_pitch_file.json
     fill = {k: out[k] for k in ("sector", "industry") if out.get(k) and not s.get(k)}
     if out.get("company") and not s.get("name"):
         fill["name"] = out["company"]
+    if out.get("website"):
+        db.set_website(p["ticker"], out["website"])
     if fill:
         db.upsert_stock(p["ticker"], **{**{k: s.get(k) for k in ("name", "sector", "industry", "industry_key", "country", "currency")}, **fill})
     items = [dict(it, type="driver") for it in out["drivers"]] + [dict(it, type="risk") for it in out["risks"]]

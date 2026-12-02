@@ -219,7 +219,7 @@ def validate(raw, expect_ticker: str | None = None, expect_kind: str | None = No
 
     out: dict = {"format": FORMAT, "kind": kind, "ticker": ticker,
                  "company": _s(raw.get("company")) or None, "sector": _s(raw.get("sector")) or None,
-                 "industry": _s(raw.get("industry")) or None}
+                 "industry": _s(raw.get("industry")) or None, "website": _s(raw.get("website")) or None}
 
     out["portfolio"] = norm_portfolio(raw.get("portfolio"))
     if _s(raw.get("portfolio")) and not out["portfolio"]:

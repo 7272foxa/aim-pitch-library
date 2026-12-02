@@ -70,24 +70,79 @@ PAGES = [p_ for p_ in ALL_PAGES if is_editor() or p_ not in EDIT_PAGES]
 
 
 # ------------------------------------------------------------------ cached market data
-@st.cache_data(ttl=3600, show_spinner=False)
-def c_lookup(t):
-    return market.lookup(t)
+# Only successful answers are cached. A failed Yahoo call (often a brief throttle on the shared cloud server)
+# raises _Miss inside the cached function, so it is not stored and the next page view simply tries again.
+class _Miss(Exception):
+    pass
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def c_info(t):
-    return market.info(t)
+def _ok(r) -> bool:
+    """A (data, error) answer is worth caching only if it has data and no error."""
+    return not r[-1] and r[0] is not None and not (hasattr(r[0], "__len__") and len(r[0]) == 0)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def c_perf(t, b, since):
-    return market.performance(t, b, since)
+def _check(r, good: bool):
+    if not good:
+        raise _Miss(r)
+    return r
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def c_results(t):
-    return market.recent_results(t)
+def _miss_ok(call, *a):
+    try:
+        return call(*a)
+    except _Miss as m:
+        return m.args[0]
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
+def _lookup(t):
+    r = market.lookup(t)
+    return _check(r, _ok(r))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
+def _info(t):
+    r = market.info(t)
+    return _check(r, _ok(r))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
+def _perf(t, b, since):
+    r = market.performance(t, b, since)
+    return _check(r, not r[-1] and r[0] is not None)
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
+def _results(t):
+    r = market.recent_results(t)
+    return _check(r, _ok(r))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
+def _measure(t, key):
+    r = market.measure(t, key)
+    return _check(r, _ok(r))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
+def _quick(t):
+    r = market.quick(t)
+    return _check(r, bool(r))
+
+
+@st.cache_data(ttl=86400, show_spinner=False, max_entries=1000)
+def _logo(t, website):
+    r = market.logo(t, website)
+    return _check(r, r is not None)
+
+
+def c_lookup(t): return _miss_ok(_lookup, t)  # noqa: E704
+def c_info(t): return _miss_ok(_info, t)  # noqa: E704
+def c_perf(t, b, since): return _miss_ok(_perf, t, b, since)  # noqa: E704
+def c_results(t): return _miss_ok(_results, t)  # noqa: E704
+def c_measure(t, key): return _miss_ok(_measure, t, key)  # noqa: E704
+def c_quick(t): return _miss_ok(_quick, t)  # noqa: E704
+def c_logo(t, website): return _miss_ok(_logo, t, website)  # noqa: E704
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -95,19 +150,9 @@ def c_news(t):
     return market.news(t)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def c_measure(t, key):
-    return market.measure(t, key)
-
-
 @st.cache_data(ttl=3600, show_spinner="Fetching the file…", max_entries=50)
 def c_file(path):
     return db.read_file(path)
-
-
-@st.cache_data(ttl=86400, show_spinner=False, max_entries=500)
-def c_logo(t, website):
-    return market.logo(t, website)
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -583,6 +628,15 @@ def episode(s, pitch_rows):
         for i, k in enumerate(keys):
             v, _ = market.measure(t, k, info=info)
             cols[i % 4].metric(market.metric_label(k), v or "n/a")
+    else:
+        q = c_quick(t)
+        if q:
+            cols = st.columns(len(q) if len(q) < 4 else 3)
+            for i, (label, v) in enumerate(q.items()):
+                cols[i % len(cols)].metric(label, v)
+        else:
+            st.caption("Yahoo isn't answering for this stock right now.")
+        st.button("Try Yahoo again", key=f"retry_{t}", help="Yahoo sometimes throttles the server for a minute or two.")
 
     st.subheader("Recent results (quarterly)")
     res, rerr = c_results(t)
@@ -686,6 +740,15 @@ def page_stock():
                 f'<h1 style="margin:2px 0 6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">'
                 f'{ui.esc(s["name"] or t)} <span class="aim-tk" style="font-size:18px;color:var(--muted)">{ui.esc(t)}</span></h1></div></div>'
                 f'<div class="aim-chips" style="margin-bottom:12px">{chips}</div>', unsafe_allow_html=True)
+
+    if is_editor():
+        with st.popover("Company website / logo"):
+            st.caption("The logo comes from the ticker, or from this website's icon. Fix it here if it's missing or wrong.")
+            web = st.text_input("Website", s.get("website") or "", placeholder="https://www.company.com", key=f"web_{t}")
+            if st.button("Save website", key=f"websave_{t}"):
+                db.execute("UPDATE stocks SET website=? WHERE ticker=?", (web.strip() or None, t))
+                db.log(who(), "set company website", t, web.strip())
+                st.rerun()
 
     tabs = st.tabs(["Episode (now)", "Pitch details", "Drivers, risks & KPIs", "Original documents",
                     f"Revisits ({len(revisits)})", "Peers"])

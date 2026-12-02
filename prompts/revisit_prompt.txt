@@ -9,7 +9,8 @@ TICKER_YYYY-MM-DD_revisit_aim.json (use the ticker and the revisit date).
 
 RULES
 1. Use only what the attached files say. Do not add drivers, risks, numbers or catalysts from outside knowledge.
-   The only exceptions are "company", "sector" and "industry", which you may fill from general knowledge.
+   The only exceptions are "company", "sector", "industry" and "website" (the company's main website),
+   which you may fill from general knowledge.
 2. Every driver, risk and catalyst cites the file name it came from ("source_file", exactly as the file is named)
    and where in that file ("location"), written like "PAGE 4", "SLIDE 7", "SHEET Comps" or "SECTION Valuation".
 3. "quote" is one short passage (one sentence or less) copied WORD FOR WORD from the files. The library checks it
@@ -55,6 +56,7 @@ FORMAT (replace the example values; keep every key, keep "format" and "kind" exa
   "sector": "Technology",
   "industry": "Communication Equipment",
   "portfolio": "Small Cap",
+  "website": "https://www.zebra.com",
   "pitch_date": "2025-02-10",
   "analysts": ["First Last", "First Last"],
   "recommendation": "Hold",
