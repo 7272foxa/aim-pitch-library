@@ -468,3 +468,26 @@ def similar_stocks(ticker: str, limit: int = 12) -> list[dict]:
         d["added"] = last["added"] if last else None
         d["shared"] = sorted(d["shared"], key=_themes.NAMES.index)
     return sorted(by.values(), key=lambda d: (-len(d["shared"]), d["ticker"]))[:limit]
+
+
+def rename_ticker(old: str, new: str) -> str:
+    """Move a stock to a new ticker (the company's ticker changed), with all its pitches, revisits, drivers, risks,
+    KPIs, comps and history. If the new ticker is already in the library, the two are merged under it.
+    Stored files keep their paths, so documents stay where they are. Returns 'renamed' or 'merged'."""
+    old, new = old.strip().upper(), new.strip().upper()
+    if not new or old == new:
+        raise ValueError("Enter a different ticker.")
+    if not stock(old):
+        raise ValueError(f"{old} is not in the library.")
+    merged = stock(new) is not None
+    with connect() as c:
+        if not merged:  # copy the stock row under the new ticker first (pitches point to it)
+            cols = [r[1] for r in c.execute("PRAGMA table_info(stocks)") if r[1] != "ticker"]
+            c.execute(f"INSERT INTO stocks(ticker, {', '.join(cols)}) SELECT ?, {', '.join(cols)} FROM stocks WHERE ticker=?",
+                      (new, old))
+        for table in ("pitches", "items", "kpis", "comps", "audit"):
+            c.execute(f"UPDATE {table} SET ticker=? WHERE ticker=?", (new, old))
+        c.execute("UPDATE comps SET peer_ticker=? WHERE peer_ticker=?", (new, old))
+        c.execute("DELETE FROM stocks WHERE ticker=?", (old,))
+    reindex_ticker(new)
+    return "merged" if merged else "renamed"

@@ -888,6 +888,26 @@ def page_stock():
                 db.log(who(), "set company website", t, web.strip())
                 st.rerun()
 
+    if is_editor():
+        with st.popover("Change ticker"):
+            st.caption("For a company whose ticker changed (renamed, reclassified, moved exchange). Every pitch, "
+                       "revisit, document, KPI and note moves to the new ticker. If the new ticker is already in the "
+                       "library, the two are merged.")
+            nt = st.text_input("New ticker (Yahoo format, e.g. META, 7203.T)", key=f"newtk_{t}").strip().upper()
+            if nt and nt != t and db.stock(nt):
+                st.warning(f"{nt} is already in the library: {t}'s pitches will be merged into it.")
+            if st.button("Change ticker", key=f"newtk_btn_{t}", disabled=not nt or nt == t, type="primary"):
+                try:
+                    how = db.rename_ticker(t, nt)
+                except ValueError as e:
+                    st.error(str(e))
+                else:
+                    db.log(who(), "changed ticker", nt, f"{t} -> {nt}" + (" (merged)" if how == "merged" else ""))
+                    st.session_state.ticker = nt
+                    st.query_params["ticker"] = nt
+                    st.cache_data.clear()
+                    st.rerun()
+
     tabs = st.tabs(["Episode (now)", "Pitch details", "Drivers, risks & KPIs", "Original documents",
                     f"Revisits ({len(revisits)})", "Peers", "Similar theses"])
     with tabs[0]:
