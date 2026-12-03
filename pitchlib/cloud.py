@@ -133,7 +133,8 @@ def pull_db(local_path) -> bool:
     data = get(DB_KEY)
     if data is None:
         return False
-    tmp = f"{local_path}.download"
+    import uuid
+    tmp = f"{local_path}.{uuid.uuid4().hex[:8]}.download"  # unique, so two sessions starting at once can't collide
     with open(tmp, "wb") as f:
         f.write(gzip.decompress(data))
     os.replace(tmp, local_path)

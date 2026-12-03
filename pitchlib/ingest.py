@@ -194,7 +194,7 @@ def guess_kind(path: str) -> str | None:
     return "revisit" if ("revisit" in low or "pm review" in low or "pm update" in low) else None
 
 
-def expand_uploads(items: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+def expand_uploads(items: list[tuple[str, bytes]], problems: list[str] | None = None) -> list[tuple[str, bytes]]:
     """Unpack any .zip files (nested folders kept in the path) and drop junk files."""
     import io
     import zipfile
@@ -202,10 +202,14 @@ def expand_uploads(items: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
     out = []
     for name, data in items:
         if name.lower().endswith(".zip"):
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
-                for info in z.infolist():
-                    if not info.is_dir() and not is_junk(info.filename):
-                        out.append((info.filename, z.read(info)))
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    for info in z.infolist():
+                        if not info.is_dir() and not is_junk(info.filename):
+                            out.append((info.filename, z.read(info)))
+            except (zipfile.BadZipFile, EOFError, OSError, ValueError) as e:
+                (problems if problems is not None else []).append(f"{name}: could not be opened as a .zip ({e}). It may be damaged or only partly "
+                                "uploaded; try again, or upload the files inside it directly.")
         elif not is_junk(name):
             out.append((name, data))
     return out

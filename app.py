@@ -29,7 +29,42 @@ try:
 except Exception:  # noqa: BLE001 - having no secrets file locally is normal
     pass
 
-from pitchlib import themes, trends, split, aifile, cloud, db, extract, ingest, market, report, search, ui  # noqa: E402
+
+
+def _pitchlib_modules() -> dict:
+    import sys
+    return {n: m for n, m in list(sys.modules.items()) if n == "pitchlib" or n.startswith("pitchlib.")}
+
+
+def _drop_stale_pitchlib() -> None:
+    """After a code update, Streamlit Cloud can leave a mix of old and new library modules in memory (seen as
+    KeyError: 'pitchlib.x' or a missing attribute). Drop them all if any file changed since it was loaded."""
+    import sys
+    mods = _pitchlib_modules()
+    for m in mods.values():
+        f, t = getattr(m, "__file__", None), getattr(m, "_aim_loaded", None)
+        try:
+            stale = bool(f and t and os.path.getmtime(f) > t)
+        except OSError:
+            stale = True
+        if stale:
+            for n in mods:
+                sys.modules.pop(n, None)
+            return
+
+
+_drop_stale_pitchlib()
+try:
+    from pitchlib import themes, trends, split, aifile, cloud, db, extract, ingest, market, report, search, ui, sec  # noqa: E402
+except (KeyError, ImportError, AttributeError):  # half-reloaded after an update: start the library modules fresh
+    import sys as _sys
+    for _n in _pitchlib_modules():
+        _sys.modules.pop(_n, None)
+    from pitchlib import themes, trends, split, aifile, cloud, db, extract, ingest, market, report, search, ui, sec  # noqa: E402
+import time as _time  # noqa: E402
+for _m in _pitchlib_modules().values():
+    if getattr(_m, "_aim_loaded", None) is None:
+        _m._aim_loaded = _time.time()
 
 st.set_page_config(page_title="AIM Pitch Library", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 try:
@@ -336,12 +371,25 @@ def page_search():
                          help="Based on the vote on the stock's latest pitch.",
                          format_func=lambda k: {"Yes": "Added", "No": "Not added", "Unknown": "Vote unknown"}.get(k, k))
     counts = db.theme_counts()
-    th = st.multiselect("Driver type", [n for n in themes.NAMES if counts.get(n)],
+    d1, d2, d3 = st.columns([3, 1.4, 1.2])
+    th = d1.multiselect("Driver type", [n for n in themes.NAMES if counts.get(n)],
                         format_func=lambda n: f"{n} ({counts.get(n, 0)})",
                         placeholder="Driver type: store growth, macro tailwind, mispricing, new contracts, revenue mix…",
                         label_visibility="collapsed")
+    sort_opts = (["Most relevant"] if q else []) + ["Pitch date: newest first", "Pitch date: oldest first",
+                                                     "Name: A to Z", "Name: Z to A"]
+    sort = d2.selectbox("Sort", sort_opts, label_visibility="collapsed", key=f"sort_{bool(q)}")
+    multi = d3.checkbox("Pitched more than once", help="Only stocks with two or more original pitches.")
     res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind,
                         th or None, None if added == "All" else added)
+    n_orig = {x["ticker"]: x["n_original"] or 0 for x in db.all_stocks()}
+    if multi:
+        res = [r for r in res if n_orig.get(r["ticker"], 0) > 1]
+    if sort.startswith("Pitch date"):
+        dated = sorted([r for r in res if r["pitch_date"]], key=lambda r: r["pitch_date"], reverse="newest" in sort)
+        res = dated + [r for r in res if not r["pitch_date"]]  # unknown dates last either way
+    elif sort.startswith("Name"):
+        res = sorted(res, key=lambda r: ((r["name"] or r["ticker"]).lower(), r["pitch_date"] or ""), reverse="Z to A" in sort)
     pthemes: dict[int, list[str]] = {}
     for r_ in db.rows("SELECT pitch_id, themes FROM items WHERE type='driver' AND themes IS NOT NULL AND themes != ''"):
         pthemes.setdefault(r_["pitch_id"], [])
@@ -354,7 +402,9 @@ def page_search():
             a, b = st.columns([6, 1], vertical_alignment="top")
             kind_chip = ui.chip("Revisit", "warn") if r["kind"] == "revisit" else ui.chip("Pitch", "accent")
             chips = "".join(filter(None, [kind_chip, ui.chip(r["portfolio"]) if r["portfolio"] else "",
-                                          ui.added_chip(r["added"], r["kind"])]))
+                                          ui.added_chip(r["added"], r["kind"]),
+                                          ui.chip(f"Pitched {n_orig[r['ticker']]}×", "warn")
+                                          if n_orig.get(r["ticker"], 0) > 1 else ""]))
             meta = [f"<span>{ui.esc(r['pitch_date'] or 'date unknown')}</span>"]
             if r["recommendation"]:
                 meta.append(f"<span>Rec <b>{ui.esc(r['recommendation'])}</b></span>")
@@ -497,12 +547,66 @@ def show_items(p, s):
                 kpi_editor(it, s)
 
 
+def vote_word(added: str | None, kind: str = "pitch") -> str:
+    if added == "Yes":
+        return "Added" if kind == "pitch" else "Kept"
+    if added == "No":
+        return "Not added" if kind == "pitch" else "Dropped"
+    return "Vote unknown"
+
+
+def pitch_history(t: str, all_p: list[dict]):
+    """Every pitch and revisit of the stock in date order, plus a way to record an earlier pitch without files."""
+    originals = [x for x in all_p if x["kind"] == "pitch"]
+    if len(all_p) > 1 or len(originals) > 1:
+        st.markdown(f"**Pitch history** · pitched {len(originals)} time{'s' if len(originals) != 1 else ''}"
+                    + (f", {len(all_p) - len(originals)} revisit(s)" if len(all_p) > len(originals) else ""))
+        hist = []
+        for x in sorted(all_p, key=lambda x: x["pitch_date"] or "0000"):
+            hist.append({"Date": x["pitch_date"] or "unknown", "Type": "Pitch" if x["kind"] == "pitch" else "Revisit",
+                         "Portfolio": x["portfolio"] or "", "Vote": vote_word(x["added"], x["kind"]),
+                         "Recommendation": x["recommendation"] or "", "Price target": fmt_price(x["price_target"], x["price_target_currency"]),
+                         "Analysts": x["analysts"] or "", "Files": len(db.documents(x["id"])), "Notes": x.get("notes") or ""})
+        st.dataframe(pd.DataFrame(hist), hide_index=True, width="stretch")
+    if not is_editor():
+        return
+    with st.expander("➕ Record an earlier pitch of this stock (no files needed)"):
+        st.caption("For a pitch you know happened but don't have the documents for. You can add files to it later.")
+        with st.form(f"earlier_{t}"):
+            a, b, c = st.columns(3)
+            d = a.text_input("Pitch date (YYYY-MM-DD, or blank if unknown)")
+            pf = b.selectbox("Portfolio", ["(unknown)"] + list(db.portfolios()))
+            v = c.selectbox("Vote", ["Unknown", "Yes", "No"], format_func=lambda k: {"Yes": "Added", "No": "Not added"}.get(k, k))
+            a, b, c = st.columns(3)
+            an = a.text_input("Analysts")
+            rec = b.text_input("Recommendation")
+            pt = c.text_input("Price target")
+            notes = st.text_area("Notes", placeholder="e.g. pitched in Fall 2019 by the previous class; voted down on valuation",
+                                 height=80)
+            if st.form_submit_button("Save earlier pitch"):
+                try:
+                    if d.strip():
+                        dt.date.fromisoformat(d.strip())
+                    ptv = float(pt.replace(",", "").replace("$", "")) if pt.strip() else None
+                except ValueError:
+                    st.error("The date must be YYYY-MM-DD and the price target a number.")
+                else:
+                    pid = db.create_pitch(t, "pitch", None if pf == "(unknown)" else pf, d.strip() or None, v)
+                    db.update_pitch(pid, analysts=an or None, recommendation=rec or None, price_target=ptv,
+                                    notes=notes or None, extraction_status="skipped")
+                    db.reindex(pid)
+                    db.log(who(), "recorded an earlier pitch", t, d.strip() or "date unknown")
+                    st.rerun()
+
+
 def pitch_details(p, s):
     c = st.columns(4)
     c[0].metric("Pitch date", p["pitch_date"] or "unknown")
     c[1].metric("Recommendation", p["recommendation"] or "n/a")
     c[2].metric("Price target", fmt_price(p["price_target"], p["price_target_currency"]))
-    c[3].metric("Added to portfolio" if p["kind"] == "pitch" else "Kept after revisit", p["added"] or "n/a")
+    c[3].metric("Added to portfolio" if p["kind"] == "pitch" else "Kept after revisit", vote_word(p["added"], p["kind"]))
+    if p.get("notes"):
+        st.info(p["notes"])
     st.markdown(f"**Analysts:** {p['analysts'] or 'n/a'}  \n**Portfolio:** {p['portfolio'] or 'n/a'}  \n"
                 f"**Sector / industry:** {s['sector'] or 'n/a'} / {s['industry'] or 'n/a'}  \n"
                 f"**Price at pitch (per pitch):** {fmt_price(p['price_at_pitch'], p['price_target_currency'])}")
@@ -532,6 +636,7 @@ def pitch_details(p, s):
                               index=list(db.portfolios()).index(p["portfolio"]) if p["portfolio"] in db.portfolios() else 0)
             an = st.text_input("Analysts (comma separated)", p["analysts"] or "")
             summ = st.text_area("Executive summary", p["exec_summary"] or "", height=150)
+            notes = st.text_area("Notes", p.get("notes") or "", height=70)
             if st.form_submit_button("Save"):
                 try:
                     ptv = float(pt.replace(",", "")) if pt.strip() else None
@@ -542,7 +647,7 @@ def pitch_details(p, s):
                 else:
                     db.update_pitch(p["id"], pitch_date=date.strip() or None, recommendation=rec or None, price_target=ptv,
                                     price_target_currency=ccy or None, added=added or None, portfolio=pf,
-                                    analysts=an or None, exec_summary=summ or None)
+                                    analysts=an or None, exec_summary=summ or None, notes=notes or None)
                     db.log(who(), "edited pitch details", p["ticker"], f"{p['kind']} {date.strip()}")
                     db.reindex(p["id"])
                     st.rerun()
@@ -796,12 +901,15 @@ def page_stock():
             pick = 0
         p = originals[min(pick, len(originals) - 1)]
     with tabs[1]:
+        pitch_history(t, all_p)
         if not originals:
             st.info("Only revisits on file for this stock. Upload the original pitch to see its details.")
         else:
             if len(originals) > 1:
                 st.selectbox("This stock was pitched more than once. Show:", range(len(originals)), key=f"pick_{t}",
-                             format_func=lambda i: f"{originals[i]['pitch_date'] or 'date unknown'} · {originals[i]['portfolio']}")
+                             format_func=lambda i: f"{originals[i]['pitch_date'] or 'date unknown'} · "
+                                                   f"{originals[i]['portfolio'] or 'portfolio unknown'} · "
+                                                   f"{vote_word(originals[i]['added'])}")
             pitch_details(p, s)
     with tabs[2]:
         if p:
@@ -1065,7 +1173,10 @@ def page_bulk():
             else:
                 with st.spinner("Reading folder…"):
                     raw = [(n, d) for n, d in ingest.read_local_folder(folder)]
-    files = ingest.expand_uploads(raw)
+    zip_problems: list[str] = []
+    files = ingest.expand_uploads(raw, zip_problems)
+    for msg in zip_problems:
+        st.error(msg)
     ai_files = [(n, d) for n, d in files if aifile.looks_like_ai_file(n, d)]
     files = [(n, d) for n, d in files if not aifile.looks_like_ai_file(n, d) and not n.lower().endswith((".json", ".txt"))]
     if ai_files:
@@ -1174,28 +1285,143 @@ def page_library():
     if not stocks:
         st.info("Empty. Upload a pitch first.")
         return
-    df = pd.DataFrame(stocks)[["ticker", "name", "sector", "industry", "portfolios", "n_pitches", "last_date"]]
-    df.columns = ["Ticker", "Company", "Sector", "Industry", "Portfolio(s)", "Pitches + revisits", "Latest date"]
-    st.dataframe(df, hide_index=True, width="stretch")
-    pending = db.rows("SELECT p.id, p.ticker, p.kind, p.pitch_date FROM pitches p WHERE extraction_status != 'done'")
-    c1, c2 = st.columns([3, 1])
-    t = c1.selectbox("Open a stock", [s["ticker"] for s in stocks])
-    with c2:
-        st.write("")
-        open_button(t, key="lib_open", label="Open")
-    if pending:
-        st.subheader(f"{len(pending)} pitch(es) without an AI pitch file")
-        st.dataframe(pd.DataFrame(pending), hide_index=True)
-    st.subheader("Import many AI pitch files at once")
-    st.caption("Each file is matched to its pitch or revisit by ticker, type and date.")
-    many = st.file_uploader("AI pitch files", type=["json", "txt"], accept_multiple_files=True, key="lib_ai")
+    names = ["Stocks", "Bulk edit pitches", "Import AI files"] if is_editor() else ["Stocks"]
+    tabs = st.tabs(names)
+    with tabs[0]:
+        df = pd.DataFrame(stocks)[["ticker", "name", "sector", "industry", "portfolios", "n_original", "n_pitches", "last_date"]]
+        df["n_original"] = df["n_original"].fillna(0).astype(int)
+        df.columns = ["Ticker", "Company", "Sector", "Industry", "Portfolio(s)", "Times pitched", "Pitches + revisits",
+                      "Latest date"]
+        st.caption("Click a column header to sort.")
+        st.dataframe(df, hide_index=True, width="stretch")
+        c1, c2 = st.columns([3, 1])
+        t = c1.selectbox("Open a stock", [s_["ticker"] for s_ in stocks])
+        with c2:
+            st.write("")
+            open_button(t, key="lib_open", label="Open")
+        pending = db.rows("SELECT p.id, p.ticker, p.kind, p.pitch_date FROM pitches p "
+                          "WHERE extraction_status NOT IN ('done', 'skipped')")
+        if pending:
+            st.subheader(f"{len(pending)} pitch(es) without an AI pitch file")
+            st.dataframe(pd.DataFrame(pending), hide_index=True)
     if not is_editor():
-        st.caption("Editors can import AI pitch files here.")
+        st.caption("Editors can bulk edit pitches and import AI pitch files here.")
         return
-    if st.button("Import them", disabled=not many):
-        for line in import_many_ai_files([(f.name, f.getvalue()) for f in many]):
-            st.write(line)
-        db.log(who(), "imported AI pitch files (batch)", None, f"{len(many)} file(s)")
+    with tabs[1]:
+        bulk_edit()
+    with tabs[2]:
+        st.caption("Each file is matched to its pitch or revisit by ticker, type and date.")
+        many = st.file_uploader("AI pitch files", type=["json", "txt"], accept_multiple_files=True, key="lib_ai")
+        if st.button("Import them", disabled=not many):
+            for line in import_many_ai_files([(f.name, f.getvalue()) for f in many]):
+                st.write(line)
+            db.log(who(), "imported AI pitch files (batch)", None, f"{len(many)} file(s)")
+
+
+BULK_FIELDS = {  # label -> (column, choices or None for free text)
+    "Vote (Added?)": ("added", ["Yes", "No", "Unknown"]),
+    "Portfolio": ("portfolio", None),
+    "Type": ("kind", ["pitch", "revisit"]),
+    "Pitch date": ("pitch_date", None),
+    "Recommendation": ("recommendation", None),
+    "Analysts": ("analysts", None),
+}
+
+
+def bulk_edit():
+    """Edit many pitches at once: change cells in the table, or tick rows and set one field for all of them."""
+    st.caption("Filter the list, then either edit cells directly and press **Save table edits**, or tick **Select** on "
+               "rows and use **Set for selected rows**. Every change is logged under Activity.")
+    pfs = list(db.portfolios())
+    c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
+    q = c1.text_input("Filter by ticker or company", key="be_q")
+    f_pf = c2.selectbox("Portfolio", ["All", "(blank)"] + pfs, key="be_pf")
+    f_vote = c3.selectbox("Vote", ["All", "Yes", "No", "Unknown"], key="be_vote",
+                          format_func=lambda k: {"Yes": "Added", "No": "Not added"}.get(k, k))
+    f_kind = c4.selectbox("Type", ["All", "pitch", "revisit"], key="be_kind")
+    rows = db.rows("""SELECT p.id, p.ticker, s.name, p.kind, p.pitch_date, p.portfolio, p.added, p.recommendation,
+                             p.price_target, p.analysts FROM pitches p JOIN stocks s ON s.ticker = p.ticker
+                      ORDER BY p.ticker, COALESCE(p.pitch_date, p.created_at)""")
+    ql = q.strip().lower()
+    rows = [r for r in rows if (not ql or ql in r["ticker"].lower() or ql in (r["name"] or "").lower())
+            and (f_pf == "All" or (r["portfolio"] or "(blank)") == f_pf)
+            and (f_vote == "All" or (r["added"] if r["added"] in ("Yes", "No") else "Unknown") == f_vote)
+            and (f_kind == "All" or r["kind"] == f_kind)]
+    if not rows:
+        st.info("No pitches match.")
+        return
+    orig = pd.DataFrame([{"Select": False, "id": r["id"], "Ticker": r["ticker"], "Company": r["name"] or "",
+                          "Type": r["kind"], "Pitch date": r["pitch_date"] or "", "Portfolio": r["portfolio"] or "",
+                          "Added?": r["added"] if r["added"] in ("Yes", "No") else "Unknown",
+                          "Recommendation": r["recommendation"] or "",
+                          "Price target": r["price_target"], "Analysts": r["analysts"] or ""} for r in rows])
+    key = f"be_tbl_{q}_{f_pf}_{f_vote}_{f_kind}_{st.session_state.get('be_ver', 0)}"
+    ed = st.data_editor(orig, hide_index=True, width="stretch", key=key, disabled=["id", "Ticker", "Company"],
+                        column_config={
+                            "id": None,
+                            "Select": st.column_config.CheckboxColumn(width="small"),
+                            "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], required=True),
+                            "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
+                            "Added?": st.column_config.SelectboxColumn(options=["Yes", "No", "Unknown"], required=True),
+                            "Price target": st.column_config.NumberColumn(format="%.2f"),
+                        })
+    st.caption(f"{len(rows)} pitch(es) shown.")
+    sel = ed[ed["Select"]]["id"].tolist()
+    a, b, c = st.columns([1.3, 1.5, 1])
+    field = a.selectbox("Set for selected rows", list(BULK_FIELDS), key="be_field")
+    col, choices = BULK_FIELDS[field]
+    if col == "portfolio":
+        choices = pfs
+    if choices:
+        val = b.selectbox("Value", choices, key=f"be_val_{col}",
+                          format_func=lambda k: {"Yes": "Added", "No": "Not added"}.get(k, k) if col == "added" else k)
+    else:
+        val = b.text_input("Value", key=f"be_val_{col}",
+                           placeholder="YYYY-MM-DD" if col == "pitch_date" else "")
+    with c:
+        st.write("")
+        go = st.button(f"Apply to {len(sel)} selected", disabled=not sel, type="primary")
+    save = st.button("Save table edits")
+    if go:
+        if col == "pitch_date" and val.strip() and not _is_date(val):
+            st.error("Pitch date must be YYYY-MM-DD.")
+            return
+        with db.deferred_push():
+            for pid in sel:
+                db.update_pitch(int(pid), **{col: (val.strip() if isinstance(val, str) else val) or None})
+                db.reindex(int(pid))
+            db.log(who(), "bulk edit", None, f"{field} = {val} on {len(sel)} pitch(es)")
+        st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
+        st.success(f"Set {field} to {val} on {len(sel)} pitch(es).")
+        st.rerun()
+    if save:
+        cols = {"Type": "kind", "Pitch date": "pitch_date", "Portfolio": "portfolio", "Added?": "added",
+                "Recommendation": "recommendation", "Price target": "price_target", "Analysts": "analysts"}
+        changed, bad = 0, []
+        with db.deferred_push():
+            for (_, o), (_, n) in zip(orig.iterrows(), ed.iterrows()):
+                upd = {}
+                for label, colname in cols.items():
+                    ov, nv = o[label], n[label]
+                    if pd.isna(ov) and pd.isna(nv) or ov == nv:
+                        continue
+                    if colname == "pitch_date" and str(nv).strip() and not _is_date(str(nv)):
+                        bad.append(f"{o['Ticker']}: '{nv}' is not YYYY-MM-DD")
+                        continue
+                    upd[colname] = None if (pd.isna(nv) or str(nv).strip() == "") else (
+                        float(nv) if colname == "price_target" else str(nv).strip())
+                if upd:
+                    db.update_pitch(int(o["id"]), **upd)
+                    db.reindex(int(o["id"]))
+                    changed += 1
+            if changed:
+                db.log(who(), "bulk edit (table)", None, f"{changed} pitch(es) changed")
+        for x in bad:
+            st.error(x)
+        st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
+        st.success(f"Saved changes to {changed} pitch(es).")
+        if changed:
+            st.rerun()
 
 
 # ================================================================== AI PROMPTS

@@ -20,6 +20,7 @@ RELEASES = ("8-K", "6-K")
 _lock = threading.Lock()
 _last = [0.0]
 _tickers: dict | None = None
+_titles: dict = {}
 
 
 DEFAULT_CONTACT = "allan.fox@marquette.edu"
@@ -54,9 +55,20 @@ def cik(ticker: str) -> int | None:
         raw = _get("https://www.sec.gov/files/company_tickers.json")
         if not raw:
             return None
-        _tickers = {v["ticker"].upper(): int(v["cik_str"]) for v in json.loads(raw).values()}
+        vals = json.loads(raw).values()
+        _tickers = {v["ticker"].upper(): int(v["cik_str"]) for v in vals}
+        _titles.update({int(v["cik_str"]): v.get("title") for v in vals})
     t = ticker.upper()
     return _tickers.get(t) or _tickers.get(t.replace(".", "-")) or _tickers.get(t.split(".")[0] if "." in t else "")
+
+
+def company_name(ticker: str) -> str | None:
+    """The company's name as the SEC lists it (used when Yahoo refuses the profile lookup)."""
+    c = cik(ticker)
+    if not c or not _titles:
+        return None
+    t = _titles.get(c)
+    return t.title() if t and t.isupper() else t
 
 
 def _doc_url(c: int, acc: str, doc: str) -> str:

@@ -16,16 +16,68 @@ def _yf():
     return yf
 
 
+# ---------------------------------------------------------------- Yahoo's detailed-data endpoint
+# Yahoo often refuses its detailed-data endpoint (quoteSummary: company profile, ratios) from shared cloud servers
+# ("401 Invalid Crumb" / "Unauthorized" / "429"). After a refusal, skip it for a while instead of retrying on every
+# page view; the lighter chart endpoint (prices, fast_info) usually keeps working.
+_PAUSE_SECONDS = 15 * 60
+_paused_until = [0.0]
+GONE: set[str] = set()   # tickers Yahoo says it no longer has (delisted, acquired or renamed)
+
+
+def _refused(msg: str) -> bool:
+    m = msg.lower()
+    return any(x in m for x in ("invalid crumb", "unauthorized", "unable to access", "429", "too many requests",
+                                "rate limit"))
+
+
+def detail_paused() -> bool:
+    import time
+    return time.time() < _paused_until[0]
+
+
+def _detail(ticker: str) -> tuple[dict, str | None]:
+    """Yahoo's detailed data for a ticker, or ({}, reason)."""
+    import time
+    t = ticker.upper()
+    if t in GONE:
+        return {}, f"Yahoo no longer lists {t} (delisted, acquired or renamed)."
+    if detail_paused():
+        return {}, "Yahoo is refusing detailed data from this server right now; trying again in a few minutes."
+    try:
+        data = _yf().Ticker(t).info or {}
+    except Exception as e:  # noqa: BLE001
+        msg = str(e)
+        if "quote not found" in msg.lower() or "404" in msg:
+            GONE.add(t)
+            return {}, f"Yahoo no longer lists {t} (delisted, acquired or renamed)."
+        if _refused(msg):
+            _paused_until[0] = time.time() + _PAUSE_SECONDS
+            return {}, "Yahoo is refusing detailed data from this server right now; trying again in a few minutes."
+        return {}, f"Yahoo Finance lookup failed: {msg[:150]}"
+    if len(data) <= 5:  # a refused reply sometimes comes back nearly empty instead of as an error
+        return {}, "no data returned"
+    return data, None
+
+
 # ---------------------------------------------------------------- company profile
 def lookup(ticker: str) -> tuple[dict | None, str | None]:
-    """Company name, sector, industry etc. for a Yahoo ticker (e.g. AAPL, 7203.T, NESN.SW)."""
-    try:
-        info = _yf().Ticker(ticker).info or {}
-    except Exception as e:  # noqa: BLE001
-        return None, f"Yahoo Finance lookup failed: {e}"
+    """Company name, sector, industry etc. for a Yahoo ticker (e.g. AAPL, 7203.T, NESN.SW). When Yahoo refuses,
+    falls back to the company name the SEC has on file (sector and industry then come from the AI pitch file)."""
+    info, err = _detail(ticker)
     name = info.get("longName") or info.get("shortName")
     if not name:
-        return None, f"Yahoo Finance has no company for '{ticker}'. Check the ticker (non-US names need a suffix, e.g. 7203.T, SAP.DE)."
+        try:
+            from . import sec
+            alt = sec.company_name(ticker)
+        except Exception:  # noqa: BLE001
+            alt = None
+        if alt:
+            return {"name": alt, "sector": None, "industry": None, "industry_key": None, "country": None,
+                    "currency": None, "website": None}, None
+        return None, (err if err and err != "no data returned" else
+                      f"Yahoo Finance has no company for '{ticker}'. Check the ticker (non-US names need a suffix, "
+                      "e.g. 7203.T, SAP.DE).")
     return {
         "name": name,
         "sector": info.get("sector") or info.get("sectorDisp"),
@@ -123,7 +175,10 @@ def measure(ticker: str, key: str, info: dict | None = None, tk=None) -> tuple[s
             if prior:
                 txt += f", {((latest / prior) - 1) * 100:+.1f}% YoY"
             return txt, None
-        info = info if info is not None else (tk.info or {})
+        if info is None:
+            info, why = _detail(ticker)
+            if not info:
+                return None, why
         v = _clean(info.get(field))
         if v is None:
             return None, f"Yahoo has no value for {label} on {ticker}"
@@ -137,15 +192,14 @@ def info(ticker: str) -> tuple[dict, str | None]:
     import time
     last = "no data returned"
     for attempt in range(2):
-        try:
-            data = _yf().Ticker(ticker).info or {}
-            if len(data) > 5:  # a throttled reply comes back nearly empty
-                return data, None
-        except Exception as e:  # noqa: BLE001
-            last = str(e)
+        data, last = _detail(ticker)
+        if data:
+            return data, None
+        if last != "no data returned":  # refused, paused or delisted: retrying now won't help
+            break
         if attempt == 0:
             time.sleep(1.5)
-    return {}, f"Yahoo's detailed data for {ticker} is unavailable right now ({last[:120]}). Showing basic quote data instead."
+    return {}, f"Yahoo's detailed data for {ticker} is unavailable ({last[:150].rstrip(".")}). Showing basic quote data instead."
 
 
 def quick(ticker: str) -> dict:

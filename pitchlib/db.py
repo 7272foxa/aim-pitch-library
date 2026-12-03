@@ -151,6 +151,9 @@ def init() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(stocks)")}
         if "website" not in cols:  # added Dec 2026 for company logos
             c.execute("ALTER TABLE stocks ADD COLUMN website TEXT")
+        pcols = {r[1] for r in c.execute("PRAGMA table_info(pitches)")}
+        if "notes" not in pcols:  # added Dec 2026: free notes, e.g. for an earlier pitch recorded without files
+            c.execute("ALTER TABLE pitches ADD COLUMN notes TEXT")
         icols = {r[1] for r in c.execute("PRAGMA table_info(items)")}
         if "themes" not in icols:  # added Dec 2026: driver types ("; "-joined names from pitchlib.themes)
             c.execute("ALTER TABLE items ADD COLUMN themes TEXT")
@@ -232,7 +235,7 @@ def stock(ticker: str) -> dict | None:
 
 def all_stocks() -> list[dict]:
     return rows(
-        """SELECT s.*, COUNT(p.id) AS n_pitches, MAX(p.pitch_date) AS last_date,
+        """SELECT s.*, COUNT(p.id) AS n_pitches, SUM(p.kind = 'pitch') AS n_original, MAX(p.pitch_date) AS last_date,
                   GROUP_CONCAT(DISTINCT p.portfolio) AS portfolios
            FROM stocks s LEFT JOIN pitches p ON p.ticker = s.ticker
            GROUP BY s.ticker ORDER BY s.ticker"""
