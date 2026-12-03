@@ -1350,8 +1350,8 @@ BULK_FIELDS = {  # label -> (column, choices or None for free text)
 
 def bulk_edit():
     """Edit many pitches at once: change cells in the table, or tick rows and set one field for all of them."""
-    st.caption("Filter the list, then either edit cells directly and press **Save table edits**, or tick **Select** on "
-               "rows and use **Set for selected rows**. Every change is logged under Activity.")
+    st.caption("Filter the list, then either select rows and set one field for all of them, or switch to "
+               "**Edit cells one by one**. Every change is logged under Activity.")
     pfs = list(db.portfolios())
     c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
     q = c1.text_input("Filter by ticker or company", key="be_q")
@@ -1376,17 +1376,32 @@ def bulk_edit():
                           "Recommendation": r["recommendation"] or "",
                           "Price target": r["price_target"], "Analysts": r["analysts"] or ""} for r in rows])
     key = f"be_tbl_{q}_{f_pf}_{f_vote}_{f_kind}_{st.session_state.get('be_ver', 0)}"
-    ed = st.data_editor(orig, hide_index=True, width="stretch", key=key, disabled=["id", "Ticker", "Company"],
-                        column_config={
-                            "id": None,
-                            "Select": st.column_config.CheckboxColumn(width="small"),
-                            "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], required=True),
-                            "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
-                            "Added?": st.column_config.SelectboxColumn(options=["Yes", "No", "Unknown"], required=True),
-                            "Price target": st.column_config.NumberColumn(format="%.2f"),
-                        })
-    st.caption(f"{len(rows)} pitch(es) shown.")
-    sel = ed[ed["Select"]]["id"].tolist()
+    mode = st.segmented_control("Mode", ["Select rows, then set a field", "Edit cells one by one"],
+                                default="Select rows, then set a field", key="be_mode") or "Select rows, then set a field"
+    shown = orig.drop(columns=["Select"])
+    if mode.startswith("Select"):
+        st.caption("Click a row's box to select it. **Shift-click** another to select everything in between; "
+                   "the box in the header selects all rows shown.")
+        ev = st.dataframe(shown, hide_index=True, width="stretch", key=key + "_sel", on_select="rerun",
+                          selection_mode="multi-row", column_config={"id": None,
+                                                                     "Price target": st.column_config.NumberColumn(format="%.2f")})
+        sel = [int(shown.iloc[i]["id"]) for i in ev.selection.rows]
+        ed = orig
+    else:
+        ed = st.data_editor(shown, hide_index=True, width="stretch", key=key, disabled=["id", "Ticker", "Company"],
+                            column_config={
+                                "id": None,
+                                "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], required=True),
+                                "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
+                                "Added?": st.column_config.SelectboxColumn(options=["Yes", "No", "Unknown"], required=True),
+                                "Price target": st.column_config.NumberColumn(format="%.2f"),
+                            })
+        sel = []
+    st.caption(f"{len(rows)} pitch(es) shown" + (f", {len(sel)} selected." if mode.startswith("Select") else "."))
+    if not mode.startswith("Select"):
+        if st.button("Save table edits", type="primary"):
+            _save_table_edits(orig, ed)
+        return
     a, b, c = st.columns([1.3, 1.5, 1])
     field = a.selectbox("Set for selected rows", list(BULK_FIELDS), key="be_field")
     col, choices = BULK_FIELDS[field]
@@ -1401,7 +1416,6 @@ def bulk_edit():
     with c:
         st.write("")
         go = st.button(f"Apply to {len(sel)} selected", disabled=not sel, type="primary")
-    save = st.button("Save table edits")
     if go:
         if col == "pitch_date" and val.strip() and not _is_date(val):
             st.error("Pitch date must be YYYY-MM-DD.")
@@ -1414,34 +1428,37 @@ def bulk_edit():
         st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
         st.success(f"Set {field} to {val} on {len(sel)} pitch(es).")
         st.rerun()
-    if save:
-        cols = {"Type": "kind", "Pitch date": "pitch_date", "Portfolio": "portfolio", "Added?": "added",
-                "Recommendation": "recommendation", "Price target": "price_target", "Analysts": "analysts"}
-        changed, bad = 0, []
-        with db.deferred_push():
-            for (_, o), (_, n) in zip(orig.iterrows(), ed.iterrows()):
-                upd = {}
-                for label, colname in cols.items():
-                    ov, nv = o[label], n[label]
-                    if pd.isna(ov) and pd.isna(nv) or ov == nv:
-                        continue
-                    if colname == "pitch_date" and str(nv).strip() and not _is_date(str(nv)):
-                        bad.append(f"{o['Ticker']}: '{nv}' is not YYYY-MM-DD")
-                        continue
-                    upd[colname] = None if (pd.isna(nv) or str(nv).strip() == "") else (
-                        float(nv) if colname == "price_target" else str(nv).strip())
-                if upd:
-                    db.update_pitch(int(o["id"]), **upd)
-                    db.reindex(int(o["id"]))
-                    changed += 1
-            if changed:
-                db.log(who(), "bulk edit (table)", None, f"{changed} pitch(es) changed")
-        for x in bad:
-            st.error(x)
-        st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
-        st.success(f"Saved changes to {changed} pitch(es).")
+
+
+def _save_table_edits(orig: pd.DataFrame, ed: pd.DataFrame) -> None:
+    """Write the cells changed in the bulk-edit table."""
+    cols = {"Type": "kind", "Pitch date": "pitch_date", "Portfolio": "portfolio", "Added?": "added",
+            "Recommendation": "recommendation", "Price target": "price_target", "Analysts": "analysts"}
+    changed, bad = 0, []
+    with db.deferred_push():
+        for (_, o), (_, n) in zip(orig.iterrows(), ed.iterrows()):
+            upd = {}
+            for label, colname in cols.items():
+                ov, nv = o[label], n[label]
+                if pd.isna(ov) and pd.isna(nv) or ov == nv:
+                    continue
+                if colname == "pitch_date" and str(nv).strip() and not _is_date(str(nv)):
+                    bad.append(f"{o['Ticker']}: '{nv}' is not YYYY-MM-DD")
+                    continue
+                upd[colname] = None if (pd.isna(nv) or str(nv).strip() == "") else (
+                    float(nv) if colname == "price_target" else str(nv).strip())
+            if upd:
+                db.update_pitch(int(o["id"]), **upd)
+                db.reindex(int(o["id"]))
+                changed += 1
         if changed:
-            st.rerun()
+            db.log(who(), "bulk edit (table)", None, f"{changed} pitch(es) changed")
+    for x in bad:
+        st.error(x)
+    st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
+    st.success(f"Saved changes to {changed} pitch(es).")
+    if changed:
+        st.rerun()
 
 
 # ================================================================== AI PROMPTS
