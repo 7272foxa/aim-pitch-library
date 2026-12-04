@@ -47,7 +47,11 @@ def vote(added: str | None) -> str:
 def pitches(portfolio: str | None = None, kind: str = "pitch", mode: str = "semester") -> list[dict]:
     q = "SELECT p.*, s.sector, s.industry, s.name FROM pitches p JOIN stocks s ON s.ticker = p.ticker WHERE p.kind = ?"
     args: list = [kind]
-    if portfolio:
+    if portfolio == db.ALL_COMPETITIONS:
+        q += " AND p.portfolio IN (SELECT name FROM portfolios WHERE type = 'competition')"
+    elif portfolio == db.ALL_FUNDS:
+        q += " AND COALESCE(p.portfolio, '') NOT IN (SELECT name FROM portfolios WHERE type = 'competition')"
+    elif portfolio:
         q += " AND p.portfolio = ?"
         args.append(portfolio)
     rows = db.rows(q, args)

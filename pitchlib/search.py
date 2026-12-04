@@ -23,7 +23,11 @@ def search(q: str, portfolio: str | None = None, sector: str | None = None, kind
     added to a portfolio, 'No' = voted down, 'Unknown' = vote not known."""
     q = (q or "").strip()
     filters, params = [], []
-    if portfolio:
+    if portfolio == db.ALL_COMPETITIONS:
+        filters.append("p.portfolio IN (SELECT name FROM portfolios WHERE type = 'competition')")
+    elif portfolio == db.ALL_FUNDS:
+        filters.append("COALESCE(p.portfolio, '') NOT IN (SELECT name FROM portfolios WHERE type = 'competition')")
+    elif portfolio:
         filters.append("p.portfolio = ?"); params.append(portfolio)
     if sector:
         filters.append("s.sector = ?"); params.append(sector)

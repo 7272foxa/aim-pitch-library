@@ -15,6 +15,11 @@ DB_PATH = DATA_DIR / "pitchlib.db"
 FILES_DIR = DATA_DIR / "files"
 
 DEFAULT_PORTFOLIOS = [("International", "ACWX"), ("Small Cap", "IWM")]
+# Pitches made for a stock-pitch competition instead of a fund are filed under a competition, which lives in the
+# portfolios table with type 'competition' (so it has a benchmark for performance). Competitions have no fund vote.
+DEFAULT_COMPETITIONS = [("Competition", "SPY")]
+ALL_COMPETITIONS = "All competitions"   # filter value: any competition
+ALL_FUNDS = "All fund portfolios"       # filter value: anything that isn't a competition
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS portfolios (
@@ -160,8 +165,13 @@ def init() -> None:
         from . import themes as _themes
         for r in c.execute("SELECT id, title, detail, type FROM items WHERE themes IS NULL").fetchall():
             c.execute("UPDATE items SET themes=? WHERE id=?", (_themes.join(_themes.classify(r[1], r[2], kind=r[3])), r[0]))
+        fcols = {r[1] for r in c.execute("PRAGMA table_info(portfolios)")}
+        if "type" not in fcols:  # added Dec 2026: 'fund' or 'competition'
+            c.execute("ALTER TABLE portfolios ADD COLUMN type TEXT NOT NULL DEFAULT 'fund'")
         for name, bench in DEFAULT_PORTFOLIOS:
             c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark) VALUES (?, ?)", (name, bench))
+        for name, bench in DEFAULT_COMPETITIONS:
+            c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark, type) VALUES (?, ?, 'competition')", (name, bench))
 
 
 @contextmanager
@@ -200,11 +210,26 @@ def execute(sql: str, params=()) -> int:
 
 # ---------- portfolios ----------
 def portfolios() -> dict[str, str]:
-    return {r["name"]: r["benchmark"] for r in rows("SELECT * FROM portfolios ORDER BY name")}
+    """Every portfolio and competition a pitch can be filed under, name -> benchmark. Funds first, then competitions."""
+    return {r["name"]: r["benchmark"] for r in rows(
+        "SELECT * FROM portfolios ORDER BY CASE WHEN type = 'competition' THEN 1 ELSE 0 END, name")}
 
 
-def add_portfolio(name: str, benchmark: str) -> None:
-    execute("INSERT OR REPLACE INTO portfolios(name, benchmark) VALUES (?, ?)", (name.strip(), benchmark.strip().upper()))
+def funds() -> dict[str, str]:
+    return {r["name"]: r["benchmark"] for r in rows("SELECT * FROM portfolios WHERE type != 'competition' ORDER BY name")}
+
+
+def competitions() -> dict[str, str]:
+    return {r["name"]: r["benchmark"] for r in rows("SELECT * FROM portfolios WHERE type = 'competition' ORDER BY name")}
+
+
+def is_competition(name: str | None) -> bool:
+    return bool(name) and one("SELECT 1 AS x FROM portfolios WHERE name = ? AND type = 'competition'", (name,)) is not None
+
+
+def add_portfolio(name: str, benchmark: str, kind: str = "fund") -> None:
+    execute("INSERT OR REPLACE INTO portfolios(name, benchmark, type) VALUES (?, ?, ?)",
+            (name.strip(), benchmark.strip().upper(), "competition" if kind == "competition" else "fund"))
 
 
 # ---------- stocks ----------
@@ -244,6 +269,8 @@ def all_stocks() -> list[dict]:
 
 # ---------- pitches ----------
 def create_pitch(ticker: str, kind: str, portfolio: str, pitch_date: str | None, added: str | None) -> int:
+    if is_competition(portfolio):
+        added = None  # no fund vote on a competition pitch
     return execute(
         "INSERT INTO pitches(ticker, kind, portfolio, pitch_date, added) VALUES (?,?,?,?,?)",
         (ticker.upper(), kind, portfolio, pitch_date, added),
@@ -275,8 +302,14 @@ def update_pitch(pitch_id: int, **fields) -> None:
         return
     if "catalysts" in fields and not isinstance(fields["catalysts"], str):
         fields["catalysts"] = json.dumps(fields["catalysts"])
+    pf = fields["portfolio"] if "portfolio" in fields else (pitch_row := one(
+        "SELECT portfolio FROM pitches WHERE id=?", (pitch_id,))) and pitch_row["portfolio"]
+    if is_competition(pf) and ("added" in fields or "portfolio" in fields):
+        fields["added"] = None  # no fund vote on a competition pitch
     cols = ", ".join(f"{k}=?" for k in fields)
     execute(f"UPDATE pitches SET {cols} WHERE id=?", (*fields.values(), pitch_id))
+    if "portfolio" in fields:
+        reindex(pitch_id)  # the portfolio / competition name is searchable
 
 
 def delete_pitch(pitch_id: int) -> None:
@@ -409,7 +442,8 @@ def reindex(pitch_id: int) -> None:
         for i in its
     )
     summary = " ".join(filter(None, [
-        p.get("exec_summary"), p.get("recommendation"), p.get("analysts"),
+        p.get("exec_summary"), p.get("recommendation"), p.get("analysts"), p.get("portfolio"),
+        "competition" if is_competition(p.get("portfolio")) else None,
         " ".join(c.get("text", "") for c in p["catalysts"]),
     ]))
     doctext = "\n".join(d["text"] or "" for d in documents(pitch_id))

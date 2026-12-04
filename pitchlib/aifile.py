@@ -175,6 +175,8 @@ def norm_portfolio(v) -> str | None:
         return "International"
     if "small" in t or "micro" in t or t in ("smallcap", "sc", "smid"):
         return "Small Cap"
+    if "competition" in t or "challenge" in t or "contest" in t:
+        return "Competition"  # a pitch made for a stock-pitch competition, not a fund
     return None
 
 
@@ -223,7 +225,7 @@ def validate(raw, expect_ticker: str | None = None, expect_kind: str | None = No
 
     out["portfolio"] = norm_portfolio(raw.get("portfolio"))
     if _s(raw.get("portfolio")) and not out["portfolio"]:
-        warns.append(f'"portfolio" "{_s(raw.get("portfolio"))}" is not International or Small Cap; left blank.')
+        warns.append(f'"portfolio" "{_s(raw.get("portfolio"))}" is not International, Small Cap or a competition; left blank.')
 
     out["pitch_date"], e = _date(raw.get("pitch_date"))
     if e:

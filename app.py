@@ -364,7 +364,10 @@ def page_search():
                       label_visibility="collapsed", icon=":material/search:")
     sectors = sorted({s["sector"] for s in db.all_stocks() if s.get("sector")})
     c1, c2, c3, c4 = st.columns(4)
-    pf = c1.selectbox("Portfolio", ["All"] + list(db.portfolios()))
+    comps = db.competitions()
+    pf = c1.selectbox("Portfolio or competition",
+                      ["All"] + list(db.funds()) + ([db.ALL_COMPETITIONS] if comps else []) + list(comps),
+                      format_func=pf_label)
     sec = c2.selectbox("Sector", ["All"] + sectors)
     kind = c3.selectbox("Type", ["All", "pitch", "revisit"], format_func=lambda k: {"pitch": "Pitches", "revisit": "Revisits"}.get(k, k))
     added = c4.selectbox("Added?", ["All", "Yes", "No", "Unknown"],
@@ -401,8 +404,8 @@ def page_search():
         with st.container(border=True):
             a, b = st.columns([6, 1], vertical_alignment="top")
             kind_chip = ui.chip("Revisit", "warn") if r["kind"] == "revisit" else ui.chip("Pitch", "accent")
-            chips = "".join(filter(None, [kind_chip, ui.chip(r["portfolio"]) if r["portfolio"] else "",
-                                          ui.added_chip(r["added"], r["kind"]),
+            chips = "".join(filter(None, [kind_chip, pf_chip(r["portfolio"], comps),
+                                          "" if r["portfolio"] in comps else ui.added_chip(r["added"], r["kind"]),
                                           ui.chip(f"Pitched {n_orig[r['ticker']]}×", "warn")
                                           if n_orig.get(r["ticker"], 0) > 1 else ""]))
             meta = [f"<span>{ui.esc(r['pitch_date'] or 'date unknown')}</span>"]
@@ -547,6 +550,27 @@ def show_items(p, s):
                 kpi_editor(it, s)
 
 
+def pf_chip(name: str | None, comps=None) -> str:
+    """Chip for where a pitch was made: a fund portfolio, or a competition (shown with a trophy)."""
+    if not name:
+        return ""
+    comps = db.competitions() if comps is None else comps
+    if name in comps:
+        return ui.chip("🏆 " + (name if name == "Competition" else f"Competition: {name}"), "accent")
+    return ui.chip(name)
+
+
+def pf_options() -> list[str]:
+    return list(db.funds()) + list(db.competitions())
+
+
+def pf_label(name: str) -> str:
+    """How a portfolio choice reads in a dropdown: competitions get a trophy."""
+    if name in (db.ALL_COMPETITIONS, ) or name in db.competitions():
+        return "🏆 " + name + ("" if name in (db.ALL_COMPETITIONS, "Competition") else " (competition)")
+    return name
+
+
 def vote_word(added: str | None, kind: str = "pitch") -> str:
     if added == "Yes":
         return "Added" if kind == "pitch" else "Kept"
@@ -604,10 +628,14 @@ def pitch_details(p, s):
     c[0].metric("Pitch date", p["pitch_date"] or "unknown")
     c[1].metric("Recommendation", p["recommendation"] or "n/a")
     c[2].metric("Price target", fmt_price(p["price_target"], p["price_target_currency"]))
-    c[3].metric("Added to portfolio" if p["kind"] == "pitch" else "Kept after revisit", vote_word(p["added"], p["kind"]))
+    is_comp = db.is_competition(p["portfolio"])
+    if is_comp:
+        c[3].metric("Pitched for", "Competition", help="A competition pitch, not a fund pitch, so there is no fund vote.")
+    else:
+        c[3].metric("Added to portfolio" if p["kind"] == "pitch" else "Kept after revisit", vote_word(p["added"], p["kind"]))
     if p.get("notes"):
         st.info(p["notes"])
-    st.markdown(f"**Analysts:** {p['analysts'] or 'n/a'}  \n**Portfolio:** {p['portfolio'] or 'n/a'}  \n"
+    st.markdown(f"**Analysts:** {p['analysts'] or 'n/a'}  \n**{'Competition' if is_comp else 'Portfolio'}:** {p['portfolio'] or 'n/a'}  \n"
                 f"**Sector / industry:** {s['sector'] or 'n/a'} / {s['industry'] or 'n/a'}  \n"
                 f"**Price at pitch (per pitch):** {fmt_price(p['price_at_pitch'], p['price_target_currency'])}")
     st.markdown("**Executive summary of the thesis**")
@@ -631,9 +659,11 @@ def pitch_details(p, s):
             pt = a.text_input("Price target", "" if p["price_target"] is None else str(p["price_target"]))
             ccy = b.text_input("Currency", p["price_target_currency"] or "")
             added = c_.selectbox("Added", ["Yes", "No", "Unknown"],
-                                 index=["Yes", "No"].index(p["added"]) if p["added"] in ("Yes", "No") else 2)
-            pf = st.selectbox("Portfolio", list(db.portfolios()),
-                              index=list(db.portfolios()).index(p["portfolio"]) if p["portfolio"] in db.portfolios() else 0)
+                                 index=["Yes", "No"].index(p["added"]) if p["added"] in ("Yes", "No") else 2,
+                                 help="Ignored for competition pitches (no fund vote).")
+            opts = pf_options()
+            pf = st.selectbox("Portfolio or competition", opts, format_func=pf_label,
+                              index=opts.index(p["portfolio"]) if p["portfolio"] in opts else 0)
             an = st.text_input("Analysts (comma separated)", p["analysts"] or "")
             summ = st.text_area("Executive summary", p["exec_summary"] or "", height=150)
             notes = st.text_area("Notes", p.get("notes") or "", height=70)
@@ -755,7 +785,8 @@ def episode(s, pitch_rows):
                            f"{fmt_pct(upside)} from the latest price (assumes the target is in the trading currency).")
             st.altair_chart(perf_chart(chart, t, bench, anchor["pitch_date"]), width="stretch")
             st.caption("Total return using Yahoo adjusted closes, from the first trading day on or after the pitch date "
-                       f"({anchor['pitch_date']}). Benchmark: {bench} for the {anchor['portfolio']} portfolio.")
+                       f"({anchor['pitch_date']}). Benchmark: {bench} for the {anchor['portfolio']} "
+                       f"{'competition' if db.is_competition(anchor['portfolio']) else 'portfolio'} (set in Settings).")
     else:
         st.info("Add a pitch date (Pitch details tab) to see return since the pitch.")
 
@@ -863,8 +894,8 @@ def page_stock():
 
     latest = originals[0] if originals else (all_p[0] if all_p else None)
     chips = "".join(filter(None, [
-        ui.chip(latest["portfolio"]) if latest and latest["portfolio"] else "",
-        ui.added_chip(latest["added"], latest["kind"]) if latest else "",
+        pf_chip(latest["portfolio"]) if latest else "",
+        ui.added_chip(latest["added"], latest["kind"]) if latest and not db.is_competition(latest["portfolio"]) else "",
         ui.chip(f"{len(originals)} pitch{'es' if len(originals) != 1 else ''}", "accent"),
         ui.chip(f"{len(revisits)} revisit{'s' if len(revisits) != 1 else ''}", "warn") if revisits else "",
     ]))
@@ -929,7 +960,7 @@ def page_stock():
                 st.selectbox("This stock was pitched more than once. Show:", range(len(originals)), key=f"pick_{t}",
                              format_func=lambda i: f"{originals[i]['pitch_date'] or 'date unknown'} · "
                                                    f"{originals[i]['portfolio'] or 'portfolio unknown'} · "
-                                                   f"{vote_word(originals[i]['added'])}")
+                                                   f"{'competition' if db.is_competition(originals[i]['portfolio']) else vote_word(originals[i]['added'])}")
             pitch_details(p, s)
     with tabs[2]:
         if p:
@@ -1017,14 +1048,21 @@ def page_upload():
         industry = o3.text_input("Industry", profile.get("industry") or "")
 
     c1, c2, c3 = st.columns(3)
-    portfolio = c1.selectbox("Portfolio", [AUTO_PF] + list(db.portfolios()),
-                             help="'From the AI file' uses the portfolio the chatbot found in the pitch; blank if it couldn't tell.")
+    portfolio = c1.selectbox("Portfolio or competition", [AUTO_PF] + pf_options(), format_func=pf_label,
+                             help="'From the AI file' uses the portfolio the chatbot found in the pitch; blank if it couldn't tell. "
+                                  "Pick a 🏆 competition for a pitch made for a stock-pitch competition instead of a fund. "
+                                  "Add a named competition (e.g. CFA Research Challenge 2025) in Settings.")
     known_date = c2.checkbox("I know the date", value=False,
                              help="If unticked, the date is taken from the AI pitch file.")
     pdate = c2.date_input("Pitch / revisit date", value=dt.date.today(), disabled=not known_date)
-    added = c3.radio("Added to portfolio?" if kind == "pitch" else "Kept in portfolio after the revisit?",
-                     ["Yes", "No", "Unknown"], horizontal=True,
-                     help="Unknown: use when we don't know the outcome (e.g. old pitches).")
+    if db.is_competition(portfolio):
+        added = None
+        c3.caption("**Competition pitch:** no fund vote is recorded. Performance is measured against the "
+                   f"competition's benchmark ({db.competitions().get(portfolio)}).")
+    else:
+        added = c3.radio("Added to portfolio?" if kind == "pitch" else "Kept in portfolio after the revisit?",
+                         ["Yes", "No", "Unknown"], horizontal=True,
+                         help="Unknown: use when we don't know the outcome (e.g. old pitches).")
 
     files = st.file_uploader("Files", type=["pdf", "docx", "xlsx", "xlsm", "pptx"], accept_multiple_files=True)
     st.markdown("**AI pitch file** (drivers, risks, KPIs, catalysts, price target, comps). "
@@ -1352,10 +1390,12 @@ def bulk_edit():
     """Edit many pitches at once: change cells in the table, or tick rows and set one field for all of them."""
     st.caption("Filter the list, then either select rows and set one field for all of them, or switch to "
                "**Edit cells one by one**. Every change is logged under Activity.")
-    pfs = list(db.portfolios())
+    pfs = pf_options()
     c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
     q = c1.text_input("Filter by ticker or company", key="be_q")
-    f_pf = c2.selectbox("Portfolio", ["All", "(blank)"] + pfs, key="be_pf")
+    comps = db.competitions()
+    f_pf = c2.selectbox("Portfolio", ["All", "(blank)"] + pfs + ([db.ALL_COMPETITIONS] if comps else []), key="be_pf",
+                        format_func=pf_label)
     f_vote = c3.selectbox("Vote", ["All", "Yes", "No", "Unknown"], key="be_vote",
                           format_func=lambda k: {"Yes": "Added", "No": "Not added"}.get(k, k))
     f_kind = c4.selectbox("Type", ["All", "pitch", "revisit"], key="be_kind")
@@ -1364,7 +1404,8 @@ def bulk_edit():
                       ORDER BY p.ticker, COALESCE(p.pitch_date, p.created_at)""")
     ql = q.strip().lower()
     rows = [r for r in rows if (not ql or ql in r["ticker"].lower() or ql in (r["name"] or "").lower())
-            and (f_pf == "All" or (r["portfolio"] or "(blank)") == f_pf)
+            and (f_pf == "All" or (r["portfolio"] or "(blank)") == f_pf
+                 or (f_pf == db.ALL_COMPETITIONS and r["portfolio"] in comps))
             and (f_vote == "All" or (r["added"] if r["added"] in ("Yes", "No") else "Unknown") == f_vote)
             and (f_kind == "All" or r["kind"] == f_kind)]
     if not rows:
@@ -1372,7 +1413,8 @@ def bulk_edit():
         return
     orig = pd.DataFrame([{"Select": False, "id": r["id"], "Ticker": r["ticker"], "Company": r["name"] or "",
                           "Type": r["kind"], "Pitch date": r["pitch_date"] or "", "Portfolio": r["portfolio"] or "",
-                          "Added?": r["added"] if r["added"] in ("Yes", "No") else "Unknown",
+                          "Added?": "n/a (competition)" if r["portfolio"] in comps else
+                          (r["added"] if r["added"] in ("Yes", "No") else "Unknown"),
                           "Recommendation": r["recommendation"] or "",
                           "Price target": r["price_target"], "Analysts": r["analysts"] or ""} for r in rows])
     key = f"be_tbl_{q}_{f_pf}_{f_vote}_{f_kind}_{st.session_state.get('be_ver', 0)}"
@@ -1393,7 +1435,8 @@ def bulk_edit():
                                 "id": None,
                                 "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], required=True),
                                 "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
-                                "Added?": st.column_config.SelectboxColumn(options=["Yes", "No", "Unknown"], required=True),
+                                "Added?": st.column_config.SelectboxColumn(
+                                    options=["Yes", "No", "Unknown", "n/a (competition)"], required=True),
                                 "Price target": st.column_config.NumberColumn(format="%.2f"),
                             })
         sel = []
@@ -1409,7 +1452,8 @@ def bulk_edit():
         choices = pfs
     if choices:
         val = b.selectbox("Value", choices, key=f"be_val_{col}",
-                          format_func=lambda k: {"Yes": "Added", "No": "Not added"}.get(k, k) if col == "added" else k)
+                          format_func=lambda k: {"Yes": "Added", "No": "Not added"}.get(k, k) if col == "added"
+                          else pf_label(k) if col == "portfolio" else k)
     else:
         val = b.text_input("Value", key=f"be_val_{col}",
                            placeholder="YYYY-MM-DD" if col == "pitch_date" else "")
@@ -1445,7 +1489,7 @@ def _save_table_edits(orig: pd.DataFrame, ed: pd.DataFrame) -> None:
                 if colname == "pitch_date" and str(nv).strip() and not _is_date(str(nv)):
                     bad.append(f"{o['Ticker']}: '{nv}' is not YYYY-MM-DD")
                     continue
-                upd[colname] = None if (pd.isna(nv) or str(nv).strip() == "") else (
+                upd[colname] = None if (pd.isna(nv) or str(nv).strip() in ("", "n/a (competition)")) else (
                     float(nv) if colname == "price_target" else str(nv).strip())
             if upd:
                 db.update_pitch(int(o["id"]), **upd)
@@ -1497,15 +1541,20 @@ def page_prompts():
 # ================================================================== SETTINGS
 def page_settings():
     st.header("Settings")
-    st.subheader("Portfolios and benchmarks")
-    st.dataframe(pd.DataFrame([{"Portfolio": k, "Benchmark": v} for k, v in db.portfolios().items()]), hide_index=True)
+    st.subheader("Portfolios, competitions and benchmarks")
+    comps = db.competitions()
+    st.dataframe(pd.DataFrame([{"Name": k, "Type": "Competition" if k in comps else "Fund portfolio", "Benchmark": v}
+                               for k, v in db.portfolios().items()]), hide_index=True)
+    st.caption("Competitions are for pitches made for a stock-pitch competition instead of a fund. They have no fund "
+               "vote, are left out of the fund approval rates and the KPI report, and are measured against their own benchmark.")
     with st.form("pf"):
-        a, b = st.columns(2)
-        n = a.text_input("Portfolio name")
-        bm = b.text_input("Benchmark ticker (Yahoo)")
-        if st.form_submit_button("Add or update portfolio") and n and bm:
-            db.add_portfolio(n, bm)
-            db.log(who(), "added/updated portfolio", None, f"{n} vs {bm}")
+        a, b, c = st.columns([2, 1.3, 1.2])
+        n = a.text_input("Name", placeholder="e.g. Small Cap, or CFA Research Challenge 2025")
+        bm = b.text_input("Benchmark ticker (Yahoo)", placeholder="e.g. IWM, SPY, ACWI")
+        typ = c.radio("Type", ["Fund portfolio", "Competition"], horizontal=True)
+        if st.form_submit_button("Add or update") and n and bm:
+            db.add_portfolio(n, bm, "competition" if typ == "Competition" else "fund")
+            db.log(who(), f"added/updated {typ.lower()}", None, f"{n} vs {bm}")
             st.rerun()
     st.subheader("AI step")
     st.write("The library calls no AI service and needs no API key. Students make the AI pitch file in their own "
@@ -1632,8 +1681,10 @@ def trends_body(rows: list[dict], pf: str | None, mode: str, pick: list[str], ye
 
 def page_trends():
     ui.page_head("Trends", "What the club pitches, what gets voted in, and how that changes over time.", "Library")
-    pfs = list(db.portfolios())
-    view = st.segmented_control("Portfolios", ["Combined", "Side by side"] + pfs, default="Combined", key="tr_view")
+    pfs = list(db.funds())
+    comps = db.competitions()
+    views = ["Combined", "Side by side"] + pfs + (["Competitions"] if comps else [])
+    view = st.segmented_control("Portfolios", views, default="Combined", key="tr_view")
     c2, c3 = st.columns([1, 2])
     view = view or "Combined"
     mode = c2.selectbox("Group by", ["semester", "school"], key="tr_mode",
@@ -1645,8 +1696,13 @@ def page_trends():
     if not every:
         st.info("No pitches yet. Upload pitches to see trends.")
         return
-    if view == "Combined":
-        trends_body(keep(every), None, mode, pick, years, "all")
+    if view == "Competitions":
+        st.caption("🏆 Pitches made for competitions. There is no fund vote, so approval rates show n/a.")
+        trends_body(keep([r for r in every if r["portfolio"] in comps]), db.ALL_COMPETITIONS, mode, pick, years, "comp")
+    elif view == "Combined":
+        if comps:
+            st.caption("All fund pitches. Competition pitches are on the Competitions view.")
+        trends_body(keep([r for r in every if r["portfolio"] not in comps]), db.ALL_FUNDS, mode, pick, years, "all")
     elif view == "Side by side":
         cols = st.columns(len(pfs))
         for col, pf in zip(cols, pfs):
