@@ -173,7 +173,8 @@ def norm_portfolio(v) -> str | None:
         return None
     if t.startswith("int") or "international" in t or "global" in t or "exus" in t:
         return "International"
-    if "small" in t or "micro" in t or t in ("smallcap", "sc", "smid"):
+    if "small" in t or "micro" in t or t in ("smallcap", "sc", "smid") or re.fullmatch(r"(aim)?equity(fund|portfolio)?", t):
+        # the historical "AIM Equity Fund" is the Small Cap fund (Allan, 2026-12-06)
         return "Small Cap"
     if "competition" in t or "challenge" in t or "contest" in t:
         return "Competition"  # a pitch made for a stock-pitch competition, not a fund
@@ -223,7 +224,7 @@ def validate(raw, expect_ticker: str | None = None, expect_kind: str | None = No
                  "company": _s(raw.get("company")) or None, "sector": _s(raw.get("sector")) or None,
                  "industry": _s(raw.get("industry")) or None, "website": _s(raw.get("website")) or None}
 
-    out["portfolio"] = norm_portfolio(raw.get("portfolio"))
+    out["portfolio"] = norm_portfolio(raw.get("portfolio")) or norm_portfolio(raw.get("fund_named"))
     if _s(raw.get("portfolio")) and not out["portfolio"]:
         warns.append(f'"portfolio" "{_s(raw.get("portfolio"))}" is not International, Small Cap or a competition; left blank.')
 

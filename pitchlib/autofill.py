@@ -46,7 +46,7 @@ def _date_from(pitch_id: int) -> tuple[str | None, str]:
 
 def _portfolio_from(p: dict, text: str) -> tuple[str | None, str]:
     funds = db.funds()
-    m = re.search(r"AIM\s+(International|Small[- ]?Cap|Micro[- ]?Cap)[A-Za-z ]{0,20}(?:Fund|Portfolio)", text, re.I)
+    m = re.search(r"AIM\s+(International|Small[- ]?Cap|Micro[- ]?Cap|Equity)[A-Za-z ]{0,20}?(?:Fund|Portfolio)", text, re.I)
     if m:
         v = aifile.norm_portfolio(m.group(1))
         if v in funds:

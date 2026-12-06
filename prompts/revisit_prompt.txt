@@ -38,7 +38,7 @@ RULES
    net_margin, roe, eps_ttm, forward_eps, free_cash_flow, total_debt, debt_to_equity, trailing_pe, forward_pe,
    ev_to_ebitda, dividend_yield, analyst_target, short_interest, quarterly_revenue, quarterly_capex, quarterly_inventory
 8. "ticker" uses Yahoo Finance format: US tickers as is (AAPL); other markets with Yahoo's suffix (7203.T, SAP.DE, VOD.L).
-   "portfolio" is the AIM fund the revisit is for: "International" or "Small Cap". A "Micro-Cap" fund counts as "Small Cap". Use what the files say (e.g. "AIM
+   "portfolio" is the AIM fund the revisit is for: "International" or "Small Cap". A "Micro-Cap" fund and the "AIM Equity Fund" count as "Small Cap". Use what the files say (e.g. "AIM
    International Equity Fund", "Small Cap fund", a slide or header naming the portfolio). If the files don't name it,
    use "International" only when the company's main listing is outside the US; otherwise use null. Never guess.
    "fund_named" is the fund or portfolio name exactly as the files write it (e.g. "AIM Micro-Cap Fund"), or null.

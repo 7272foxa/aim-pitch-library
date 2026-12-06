@@ -1606,7 +1606,7 @@ def page_prompts():
                "Nothing is tied to one person's account: the prompt and the file it produces belong to the library.")
     st.caption("What the prompts ask for: drivers and risks (with driver and risk types for Search and Trends), KPIs "
                "named the way the company names them in its SEC filings (so the KPI report can find them), price "
-               "target (flagging conflicting ones), portfolio (Micro-Cap counts as Small Cap) and, for combined files, "
+               "target (flagging conflicting ones), portfolio (Micro-Cap and the AIM Equity Fund count as Small Cap) and, for combined files, "
                "each stock's pages. The vote is never taken from the AI: set it when you upload.")
     t1, t2, tb, t3 = st.tabs(["New pitch", "PM revisit", "Many pitches / combined file (bulk)", "Check a file"])
     with t1:
