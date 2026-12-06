@@ -55,12 +55,12 @@ def _drop_stale_pitchlib() -> None:
 
 _drop_stale_pitchlib()
 try:
-    from pitchlib import themes, trends, split, aifile, cloud, db, extract, ingest, market, report, search, ui, sec  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, report, search, ui, sec  # noqa: E402
 except (KeyError, ImportError, AttributeError):  # half-reloaded after an update: start the library modules fresh
     import sys as _sys
     for _n in _pitchlib_modules():
         _sys.modules.pop(_n, None)
-    from pitchlib import themes, trends, split, aifile, cloud, db, extract, ingest, market, report, search, ui, sec  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, report, search, ui, sec  # noqa: E402
 import time as _time  # noqa: E402
 for _m in _pitchlib_modules().values():
     if getattr(_m, "_aim_loaded", None) is None:
@@ -1363,7 +1363,7 @@ def page_library():
     if not stocks:
         st.info("Empty. Upload a pitch first.")
         return
-    names = ["Stocks", "Bulk edit pitches", "Import AI files"] if is_editor() else ["Stocks"]
+    names = ["Stocks", "Bulk edit pitches", "Auto-fill missing info", "Import AI files"] if is_editor() else ["Stocks"]
     tabs = st.tabs(names)
     with tabs[0]:
         blanks = db.gaps()
@@ -1392,6 +1392,8 @@ def page_library():
     with tabs[1]:
         bulk_edit()
     with tabs[2]:
+        auto_fill()
+    with tabs[3]:
         st.caption("Each file is matched to its pitch or revisit by ticker, type and date.")
         many = st.file_uploader("AI pitch files", type=["json", "txt"], accept_multiple_files=True, key="lib_ai")
         if st.button("Import them", disabled=not many):
@@ -1495,6 +1497,74 @@ def bulk_edit():
             db.log(who(), "bulk edit", None, f"{field} = {val} on {len(sel)} pitch(es)")
         st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
         st.success(f"Set {field} to {val} on {len(sel)} pitch(es).")
+        st.rerun()
+
+
+def auto_fill():
+    """Suggest values for blank fields from free sources; the editor ticks which ones to save."""
+    st.caption("Looks for blank company names, sectors, industries, pitch dates, portfolios, price targets and "
+               "recommendations, using Yahoo Finance, the SEC's company records, and what the uploaded write-ups say. "
+               "Nothing is saved until you click Save. Votes, analysts, thesis summaries, drivers and risks are never "
+               "guessed: those come from the AI pitch file or from you.")
+    if st.session_state.get("af_msg"):
+        st.success(st.session_state.pop("af_msg"))
+    blanks = db.gaps()
+    fillable = {"company name", "sector", "industry", "pitch date", "portfolio", "price target", "recommendation"}
+    todo = [t for t, m in blanks.items() if fillable & set(m)]
+    if not todo:
+        st.success("No blank fields that auto-fill can help with.")
+        return
+    st.write(f"{len(todo)} stock(s) have blanks that auto-fill can try.")
+    if market.detail_paused():
+        st.info("Yahoo Finance is refusing requests right now, so company details come from the SEC's records.")
+    if st.button("Find fixes", type="primary", key="af_find"):
+        bar = st.progress(0.0, text="Starting...")
+
+        def _prog(i, n, t):
+            bar.progress(i / max(n, 1), text=f"Checking {t}..." if t else "Done")
+        st.session_state.af_props = autofill.proposals(todo, progress=_prog)
+        st.session_state.af_ver = st.session_state.get("af_ver", 0) + 1
+    props = st.session_state.get("af_props")
+    if props is None:
+        return
+    if not props:
+        st.info("Nothing could be filled from the free sources. The remaining blanks need the AI pitch file or a person.")
+        return
+    df = pd.DataFrame([{"Save": True, "Ticker": p["ticker"], "Field": p["label"],
+                        "Suggested value": (f"{p['value']:g}" if isinstance(p["value"], float) else str(p["value"])),
+                        "Where it came from": p["source"]} for p in props])
+    st.caption(f"{len(props)} suggestion(s). Untick any you don't want, or correct the value, then save.")
+    ed = st.data_editor(df, hide_index=True, width="stretch", key=f"af_ed_{st.session_state.get('af_ver', 0)}",
+                        disabled=["Ticker", "Field", "Where it came from"],
+                        column_config={"Save": st.column_config.CheckboxColumn(width="small"),
+                                       "Where it came from": st.column_config.TextColumn(width="large")})
+    if st.button(f"Save {int(ed['Save'].sum())} ticked", key="af_save", disabled=not ed["Save"].any()):
+        chosen, bad = [], []
+        for p, (_, row) in zip(props, ed.iterrows()):
+            if not row["Save"]:
+                continue
+            v = str(row["Suggested value"]).strip()
+            if not v:
+                continue
+            if p["field"] == "price_target":
+                try:
+                    v = float(v.replace("$", "").replace(",", ""))
+                except ValueError:
+                    bad.append(f"{p['ticker']}: '{v}' is not a number")
+                    continue
+            if p["field"] == "pitch_date" and not _is_date(v):
+                bad.append(f"{p['ticker']}: '{v}' is not YYYY-MM-DD")
+                continue
+            chosen.append({**p, "value": v})
+        with db.deferred_push():
+            n = autofill.apply(chosen)
+            if n:
+                db.log(who(), "auto-filled missing info", None,
+                       "; ".join(f"{c['ticker']} {c['label'].lower()}" for c in chosen)[:900])
+        for x in bad:
+            st.error(x)
+        st.session_state.af_props = None
+        st.session_state.af_msg = f"Saved {n} value(s)."
         st.rerun()
 
 

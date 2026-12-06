@@ -71,6 +71,42 @@ def company_name(ticker: str) -> str | None:
     return t.title() if t and t.isupper() else t
 
 
+def profile(ticker: str) -> dict:
+    """{name, industry (the SEC's SIC description), sector (a rough sector from the SIC code)} or {}."""
+    c = cik(ticker)
+    if not c:
+        return {}
+    raw = _get(f"https://data.sec.gov/submissions/CIK{c:010d}.json")
+    if not raw:
+        return {}
+    j = json.loads(raw)
+    name = j.get("name") or company_name(ticker)
+    if name and name.isupper():
+        name = name.title()
+    sic = str(j.get("sic") or "")
+    return {"name": name, "industry": (j.get("sicDescription") or "").title() or None, "sector": sic_sector(sic)}
+
+
+def sic_sector(sic: str) -> str | None:
+    """Rough Yahoo-style sector from a 4-digit SIC code."""
+    if not sic.isdigit():
+        return None
+    n = int(sic)
+    best = None
+    for lo, hi, sec in ((100, 999, "Consumer Defensive"), (1000, 1499, "Basic Materials"), (1300, 1399, "Energy"),
+                        (1500, 1799, "Industrials"), (2000, 2199, "Consumer Defensive"), (2800, 2829, "Basic Materials"),
+                        (2830, 2836, "Healthcare"), (2900, 2999, "Energy"), (3570, 3579, "Technology"),
+                        (3600, 3699, "Technology"), (3670, 3679, "Technology"), (3840, 3851, "Healthcare"),
+                        (3700, 3799, "Industrials"), (4000, 4799, "Industrials"), (4800, 4899, "Communication Services"),
+                        (4900, 4999, "Utilities"), (5000, 5199, "Industrials"), (5200, 5999, "Consumer Cyclical"),
+                        (6000, 6499, "Financial Services"), (6500, 6799, "Real Estate"), (7370, 7379, "Technology"),
+                        (8000, 8099, "Healthcare"), (7000, 7999, "Consumer Cyclical"), (8700, 8799, "Industrials"),
+                        (2200, 3999, "Industrials")):
+        if lo <= n <= hi and (best is None or hi - lo < best[0]):
+            best = (hi - lo, sec)
+    return best[1] if best else None
+
+
 def _doc_url(c: int, acc: str, doc: str) -> str:
     return f"https://www.sec.gov/Archives/edgar/data/{c}/{acc.replace('-', '')}/{doc}"
 
