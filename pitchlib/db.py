@@ -525,3 +525,31 @@ def rename_ticker(old: str, new: str) -> str:
         c.execute("DELETE FROM stocks WHERE ticker=?", (old,))
     reindex_ticker(new)
     return "merged" if merged else "renamed"
+
+
+STOCK_FIELDS = {"name": "company name", "sector": "sector", "industry": "industry"}
+PITCH_FIELDS = {"pitch_date": "pitch date", "portfolio": "portfolio", "price_target": "price target",
+                "recommendation": "recommendation", "analysts": "analysts", "exec_summary": "thesis summary"}
+
+
+def gaps() -> dict[str, list[str]]:
+    """Ticker -> what is blank: company fields, fields of its latest original pitch, a vote, documents, and the
+    AI pitch file (drivers, risks, KPIs). Tickers with nothing missing are left out."""
+    out: dict[str, list[str]] = {}
+    for s in rows("SELECT * FROM stocks"):
+        miss = [lab for col, lab in STOCK_FIELDS.items() if not (s.get(col) or "").strip()]
+        p = one("""SELECT * FROM pitches WHERE ticker=? AND kind='pitch'
+                   ORDER BY COALESCE(pitch_date, created_at) DESC LIMIT 1""", (s["ticker"],))
+        if not p:
+            miss.append("original pitch")
+        else:
+            miss += [lab for col, lab in PITCH_FIELDS.items() if p.get(col) is None or str(p.get(col)).strip() == ""]
+            if p.get("added") not in ("Yes", "No"):
+                miss.append("vote")
+            if not one("SELECT 1 FROM documents WHERE pitch_id=? LIMIT 1", (p["id"],)):
+                miss.append("documents")
+            if not one("SELECT 1 FROM items WHERE pitch_id=? LIMIT 1", (p["id"],)):
+                miss.append("drivers & risks (AI pitch file)")
+        if miss:
+            out[s["ticker"]] = miss
+    return out

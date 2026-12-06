@@ -383,11 +383,18 @@ def page_search():
                                                      "Name: A to Z", "Name: Z to A"]
     sort = d2.selectbox("Sort", sort_opts, label_visibility="collapsed", key=f"sort_{bool(q)}")
     multi = d3.checkbox("Pitched more than once", help="Only stocks with two or more original pitches.")
+    blanks = db.gaps()
+    only_blank = d3.checkbox(f"Missing information ({len(blanks)})",
+                             help="Only stocks with blank fields: company name, sector or industry, or on the latest "
+                                  "pitch the date, portfolio, price target, recommendation, analysts, summary, vote, "
+                                  "documents or AI pitch file.")
     res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind,
                         th or None, None if added == "All" else added)
     n_orig = {x["ticker"]: x["n_original"] or 0 for x in db.all_stocks()}
     if multi:
         res = [r for r in res if n_orig.get(r["ticker"], 0) > 1]
+    if only_blank:
+        res = [r for r in res if r["ticker"] in blanks]
     if sort.startswith("Pitch date"):
         dated = sorted([r for r in res if r["pitch_date"]], key=lambda r: r["pitch_date"], reverse="newest" in sort)
         res = dated + [r for r in res if not r["pitch_date"]]  # unknown dates last either way
@@ -407,7 +414,9 @@ def page_search():
             chips = "".join(filter(None, [kind_chip, pf_chip(r["portfolio"], comps),
                                           "" if r["portfolio"] in comps else ui.added_chip(r["added"], r["kind"]),
                                           ui.chip(f"Pitched {n_orig[r['ticker']]}×", "warn")
-                                          if n_orig.get(r["ticker"], 0) > 1 else ""]))
+                                          if n_orig.get(r["ticker"], 0) > 1 else "",
+                                          f'<span class="aim-chip bad" title="Missing: {ui.esc(", ".join(blanks[r["ticker"]]))}">'
+                                          f'⚠ Missing {len(blanks[r["ticker"]])}</span>' if r["ticker"] in blanks else ""]))
             meta = [f"<span>{ui.esc(r['pitch_date'] or 'date unknown')}</span>"]
             if r["recommendation"]:
                 meta.append(f"<span>Rec <b>{ui.esc(r['recommendation'])}</b></span>")
@@ -909,14 +918,25 @@ def page_stock():
                 f'<h1 style="margin:2px 0 6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">'
                 f'{ui.esc(s["name"] or t)} <span class="aim-tk" style="font-size:18px;color:var(--muted)">{ui.esc(t)}</span></h1></div></div>'
                 f'<div class="aim-chips" style="margin-bottom:12px">{chips}</div>', unsafe_allow_html=True)
+    _miss = db.gaps().get(t)
+    if _miss:
+        st.warning("**Missing information:** " + ", ".join(_miss) + "."
+                   + (" Fill company details with **Company details / logo**, pitch fields under Pitch details → "
+                      "*Correct the pitch details by hand*, and drivers and risks by importing the AI pitch file."
+                      if is_editor() else ""))
 
     if is_editor():
-        with st.popover("Company website / logo"):
-            st.caption("The logo comes from the ticker, or from this website's icon. Fix it here if it's missing or wrong.")
+        with st.popover("Company details / logo"):
+            st.caption("Fill in or fix the company's details. The logo comes from the ticker, or from the website's icon.")
+            nm = st.text_input("Company name", s.get("name") or "", key=f"nm_{t}")
+            sc = st.text_input("Sector", s.get("sector") or "", key=f"sc_{t}")
+            ind = st.text_input("Industry", s.get("industry") or "", key=f"ind_{t}")
             web = st.text_input("Website", s.get("website") or "", placeholder="https://www.company.com", key=f"web_{t}")
-            if st.button("Save website", key=f"websave_{t}"):
-                db.execute("UPDATE stocks SET website=? WHERE ticker=?", (web.strip() or None, t))
-                db.log(who(), "set company website", t, web.strip())
+            if st.button("Save details", key=f"websave_{t}"):
+                db.execute("UPDATE stocks SET name=?, sector=?, industry=?, website=? WHERE ticker=?",
+                           (nm.strip() or None, sc.strip() or None, ind.strip() or None, web.strip() or None, t))
+                db.reindex_ticker(t)
+                db.log(who(), "edited company details", t, ", ".join(x for x in (nm, sc, ind, web) if x.strip()))
                 st.rerun()
 
     if is_editor():
@@ -1346,10 +1366,14 @@ def page_library():
     names = ["Stocks", "Bulk edit pitches", "Import AI files"] if is_editor() else ["Stocks"]
     tabs = st.tabs(names)
     with tabs[0]:
+        blanks = db.gaps()
         df = pd.DataFrame(stocks)[["ticker", "name", "sector", "industry", "portfolios", "n_original", "n_pitches", "last_date"]]
         df["n_original"] = df["n_original"].fillna(0).astype(int)
+        df["missing"] = [", ".join(blanks.get(t_, [])) for t_ in df["ticker"]]
         df.columns = ["Ticker", "Company", "Sector", "Industry", "Portfolio(s)", "Times pitched", "Pitches + revisits",
-                      "Latest date"]
+                      "Latest date", "Missing information"]
+        if st.toggle(f"Only stocks with missing information ({len(blanks)})", key="lib_blank"):
+            df = df[df["Missing information"] != ""]
         st.caption("Click a column header to sort.")
         st.dataframe(df, hide_index=True, width="stretch")
         c1, c2 = st.columns([3, 1])
