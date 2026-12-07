@@ -131,6 +131,18 @@ also be corrected by hand.
 All matching pitches are listed, most relevant first (exact ticker, then matches in company, sector and
 industry, then in the summary and drivers/risks, then in the full document text).
 
+**Library** (editors see extra tabs):
+- *Stocks*: every stock with a *Missing information* column and a toggle to show only stocks with blanks (company
+  name, sector, industry, or on the latest original pitch the date, portfolio, price target, recommendation, analysts,
+  summary, documents or AI pitch file). A vote of *Unknown* is a valid answer and is **not** counted as missing.
+  Search has the same *Missing information* filter.
+- *Bulk edit pitches*: filter, select rows (shift-click for a range, header box for all shown), then set one field
+  for all of them, or edit cells one by one. **Delete selected** removes all selected pitches/revisits at once (files,
+  drivers, risks and KPIs too) after you type `DELETE` to confirm; by default a stock left with no pitches is removed
+  as well. Each deletion is logged under Activity.
+- *Auto-fill missing info*: suggests blank company details, dates, portfolios, price targets and recommendations from
+  Yahoo, the SEC and the write-ups; nothing is saved until you tick and save. Votes are never guessed.
+
 **Stock page** tabs:
 - *Episode (now)*: return since the original pitch date, on its own and vs. the benchmark (ACWX for International,
   IWM for Small Cap; add more portfolios in Settings), upside to the pitch price target, key numbers, the last

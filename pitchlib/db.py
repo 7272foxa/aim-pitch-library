@@ -324,6 +324,23 @@ def delete_pitch(pitch_id: int) -> None:
         c.execute("DELETE FROM pitches WHERE id=?", (pitch_id,))
 
 
+def delete_pitches(pitch_ids: list[int], drop_empty_stocks: bool = True) -> list[str]:
+    """Delete many pitches/revisits at once (files, drivers, risks, KPIs, comps). With drop_empty_stocks, a stock
+    left with no pitches at all is removed from the library too. Returns the tickers removed that way."""
+    tickers = {r["ticker"] for r in rows(f"SELECT DISTINCT ticker FROM pitches WHERE id IN ({','.join('?' * len(pitch_ids))})",
+                                          tuple(pitch_ids))} if pitch_ids else set()
+    for pid in pitch_ids:
+        delete_pitch(int(pid))
+    gone = []
+    if drop_empty_stocks:
+        with connect() as c:
+            for t in sorted(tickers):
+                if not c.execute("SELECT 1 FROM pitches WHERE ticker=? LIMIT 1", (t,)).fetchone():
+                    c.execute("DELETE FROM stocks WHERE ticker=?", (t,))
+                    gone.append(t)
+    return gone
+
+
 # ---------- stored files (local folder, or the Supabase bucket when set up) ----------
 def save_file(ticker: str, pitch_id, name: str, data: bytes) -> str:
     """Store a file and return the path to keep in the database."""
@@ -533,8 +550,9 @@ PITCH_FIELDS = {"pitch_date": "pitch date", "portfolio": "portfolio", "price_tar
 
 
 def gaps() -> dict[str, list[str]]:
-    """Ticker -> what is blank: company fields, fields of its latest original pitch, a vote, documents, and the
-    AI pitch file (drivers, risks, KPIs). Tickers with nothing missing are left out."""
+    """Ticker -> what is blank: company fields, fields of its latest original pitch, documents, and the
+    AI pitch file (drivers, risks, KPIs). Tickers with nothing missing are left out. A vote of Unknown is a valid
+    answer (old pitches often have no recorded outcome), so it is not counted as missing."""
     out: dict[str, list[str]] = {}
     for s in rows("SELECT * FROM stocks"):
         miss = [lab for col, lab in STOCK_FIELDS.items() if not (s.get(col) or "").strip()]
@@ -544,8 +562,6 @@ def gaps() -> dict[str, list[str]]:
             miss.append("original pitch")
         else:
             miss += [lab for col, lab in PITCH_FIELDS.items() if p.get(col) is None or str(p.get(col)).strip() == ""]
-            if p.get("added") not in ("Yes", "No"):
-                miss.append("vote")
             if not one("SELECT 1 FROM documents WHERE pitch_id=? LIMIT 1", (p["id"],)):
                 miss.append("documents")
             if not one("SELECT 1 FROM items WHERE pitch_id=? LIMIT 1", (p["id"],)):

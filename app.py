@@ -386,8 +386,8 @@ def page_search():
     blanks = db.gaps()
     only_blank = d3.checkbox(f"Missing information ({len(blanks)})",
                              help="Only stocks with blank fields: company name, sector or industry, or on the latest "
-                                  "pitch the date, portfolio, price target, recommendation, analysts, summary, vote, "
-                                  "documents or AI pitch file.")
+                                  "pitch the date, portfolio, price target, recommendation, analysts, summary, "
+                                  "documents or AI pitch file. A vote of Unknown is not counted as missing.")
     res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind,
                         th or None, None if added == "All" else added)
     n_orig = {x["ticker"]: x["n_original"] or 0 for x in db.all_stocks()}
@@ -1414,8 +1414,10 @@ BULK_FIELDS = {  # label -> (column, choices or None for free text)
 
 def bulk_edit():
     """Edit many pitches at once: change cells in the table, or tick rows and set one field for all of them."""
-    st.caption("Filter the list, then either select rows and set one field for all of them, or switch to "
-               "**Edit cells one by one**. Every change is logged under Activity.")
+    st.caption("Filter the list, then either select rows and set one field for all of them (or delete them), or "
+               "switch to **Edit cells one by one**. Every change is logged under Activity.")
+    if st.session_state.get("bd_msg"):
+        st.success(st.session_state.pop("bd_msg"))
     pfs = pf_options()
     c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
     q = c1.text_input("Filter by ticker or company", key="be_q")
@@ -1486,6 +1488,7 @@ def bulk_edit():
     with c:
         st.write("")
         go = st.button(f"Apply to {len(sel)} selected", disabled=not sel, type="primary")
+    _bulk_delete(sel, rows)
     if go:
         if col == "pitch_date" and val.strip() and not _is_date(val):
             st.error("Pitch date must be YYYY-MM-DD.")
@@ -1498,6 +1501,36 @@ def bulk_edit():
         st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
         st.success(f"Set {field} to {val} on {len(sel)} pitch(es).")
         st.rerun()
+
+
+def _bulk_delete(sel: list[int], shown_rows: list[dict]) -> None:
+    """Delete the selected pitches in one go, after the editor confirms."""
+    with st.expander(f"🗑️ Delete selected ({len(sel)})", expanded=False):
+        if not sel:
+            st.caption("Select rows in the table above (shift-click for a range, header box for all shown), "
+                       "then come back here to delete them.")
+            return
+        by_id = {r["id"]: r for r in shown_rows}
+        picked = [by_id[i] for i in sel if i in by_id]
+        tickers = sorted({r["ticker"] for r in picked})
+        st.warning(f"This permanently removes {len(picked)} pitch(es)/revisit(s) across {len(tickers)} stock(s), "
+                   "with their files and their drivers, risks and KPIs. It can't be undone.")
+        st.caption("Selected: " + ", ".join(f"{r['ticker']} {r['kind']} {r['pitch_date'] or '(no date)'}"
+                                             for r in picked[:40]) + (" ..." if len(picked) > 40 else ""))
+        drop = st.checkbox("Also remove stocks left with no pitches", value=True, key="bd_drop")
+        confirm = st.text_input("Type DELETE to confirm", key=f"bd_conf_{st.session_state.get('be_ver', 0)}")
+        if st.button(f"Delete {len(picked)} permanently", type="primary", disabled=confirm.strip() != "DELETE",
+                     key="bd_go"):
+            with db.deferred_push():
+                gone = db.delete_pitches([r["id"] for r in picked], drop_empty_stocks=drop)
+                for r in picked:
+                    db.log(who(), "deleted " + r["kind"] + " (bulk)", r["ticker"], r["pitch_date"] or "")
+                db.log(who(), "bulk delete", None, f"{len(picked)} pitch(es)" +
+                       (f"; removed stocks {', '.join(gone)}" if gone else ""))
+            st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
+            st.session_state.bd_msg = f"Deleted {len(picked)} pitch(es)" + (
+                f" and removed {len(gone)} stock(s) left empty: {', '.join(gone)}." if gone else ".")
+            st.rerun()
 
 
 def auto_fill():
