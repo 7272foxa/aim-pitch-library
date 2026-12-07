@@ -143,6 +143,13 @@ industry, then in the summary and drivers/risks, then in the full document text)
 - *Auto-fill missing info*: suggests blank company details, dates, portfolios, price targets and recommendations from
   Yahoo, the SEC and the write-ups; nothing is saved until you tick and save. Votes are never guessed.
 
+**Trends > How the stocks did: added vs. not added**: turn on *Show performance* to compare the stocks the fund
+added with the ones it turned down. Each pitch is measured from its pitch date (total return) and against its
+portfolio's benchmark (IWM, ACWX...) over the same days; each group is an equal-weighted blend. Three views: the first
+12 months after each pitch (pitches at least a year old; the fairest comparison), since pitch to today, and annualized
+since pitch. Vote unknown is shown separately. It follows the Trends portfolio view and period filter. Prices come
+from Yahoo in one download, cached for 6 hours; delisted tickers show "no price data".
+
 **Duplicate checks**: uploads check the library before adding anything.
 - *Same company, another ticker*: a ticker that isn't in the library but looks like one that is (`BRK-B` vs `BRK.B`,
   `NESN` vs `NESN.SW`, or the same company name) gets a warning, with a button on the upload page to use the existing

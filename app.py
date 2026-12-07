@@ -55,12 +55,12 @@ def _drop_stale_pitchlib() -> None:
 
 _drop_stale_pitchlib()
 try:
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, report, search, ui, sec  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, search, ui, sec  # noqa: E402
 except (KeyError, ImportError, AttributeError):  # half-reloaded after an update: start the library modules fresh
     import sys as _sys
     for _n in _pitchlib_modules():
         _sys.modules.pop(_n, None)
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, report, search, ui, sec  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, search, ui, sec  # noqa: E402
 import time as _time  # noqa: E402
 for _m in _pitchlib_modules().values():
     if getattr(_m, "_aim_loaded", None) is None:
@@ -1875,6 +1875,71 @@ def vote_bars(data: list[dict], cat: str, horizontal: bool, domain: list | None 
     return (bars + text).properties(height=h)
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner=False, max_entries=20)
+def _perf_prices(tickers: tuple, start: str):
+    r = perf.prices(list(tickers), start)
+    return _check(r, r[0] is not None)
+
+
+def performance_by_vote(rows: list[dict], key: str) -> None:
+    """Blended (equal-weighted) returns of the stocks added vs. the ones not added, from each pitch date."""
+    import altair as alt
+    st.subheader("How the stocks did: added vs. not added")
+    st.caption("Each pitch is measured from its pitch date (total return incl. dividends) and against its portfolio's "
+               "benchmark over the same days. Every pitch counts equally. **First 12 months** compares pitches at least "
+               "a year old over the year after each pitch, so old and new pitches are on equal footing.")
+    if not st.toggle("Show performance (downloads prices from Yahoo, about 10 to 30 seconds the first time)",
+                     key=f"tr_perf_{key}"):
+        return
+    dated = [r for r in rows if r.get("pitch_date")]
+    if not dated:
+        st.info("No dated pitches in this view.")
+        return
+    bench = db.portfolios()
+    tickers = tuple(sorted({r["ticker"] for r in dated} | {bench[r["portfolio"]] for r in dated
+                                                             if r.get("portfolio") in bench and bench[r["portfolio"]]}))
+    with st.spinner(f"Getting prices for {len(tickers)} tickers..."):
+        close, err = _miss_ok(_perf_prices, tickers, min(r["pitch_date"] for r in dated))
+    if err:
+        st.warning(err)
+    lines = perf.per_pitch(rows, close)
+    blend = perf.blended(lines)
+    if not any(b["With prices"] for b in blend):
+        st.info("No price data for these pitches yet.")
+        return
+    by = {b["Group"]: b for b in blend}
+    a, n = by.get("Added"), by.get("Not added")
+    if a and n and a["12m avg vs benchmark"] is not None and n["12m avg vs benchmark"] is not None:
+        diff = a["12m avg vs benchmark"] - n["12m avg vs benchmark"]
+        st.markdown(f"In the year after the pitch, stocks the fund **added** did {a['12m avg vs benchmark']:+.1%} vs. "
+                    f"their benchmark on average ({a['12m pitches']} pitches) and stocks **not added** did "
+                    f"{n['12m avg vs benchmark']:+.1%} ({n['12m pitches']} pitches): the vote "
+                    + (f"**picked better by {diff * 100:.1f} percentage points**." if diff > 0
+                       else f"**trailed by {-diff * 100:.1f} percentage points**."))
+    chart = [{"Group": b["Group"], "Measure": m, "Value": b[col]} for b in blend
+             for m, col in (("12m avg return", "12m avg return"), ("12m avg vs benchmark", "12m avg vs benchmark"),
+                            ("Annualized vs benchmark (since pitch)", "Annualized avg vs benchmark"))
+             if b[col] is not None]
+    if chart:
+        ch = alt.Chart(pd.DataFrame(chart)).mark_bar().encode(
+            x=alt.X("Group:N", title=None, sort=perf.GROUPS, axis=alt.Axis(labelAngle=0)),
+            xOffset=alt.XOffset("Measure:N"),
+            y=alt.Y("Value:Q", title=None, axis=alt.Axis(format="%")),
+            color=alt.Color("Measure:N", legend=alt.Legend(orient="bottom", title=None, labelLimit=0),
+                            scale=alt.Scale(range=["#003366", "#FFCC00", "#8a9bb0"])),
+            tooltip=["Group", "Measure", alt.Tooltip("Value:Q", format=".1%")]).properties(height=280)
+        st.altair_chart(ch, width="stretch")
+    pct = {c: st.column_config.NumberColumn(format="percent") for c in
+           ("12m avg return", "12m avg vs benchmark", "12m beat benchmark", "Since pitch avg return", "Since pitch median",
+            "Since pitch avg vs benchmark", "Beat benchmark", "Annualized avg vs benchmark",
+            "Return", "Benchmark return", "Excess", "Annualized", "Annualized excess", "12m return", "12m excess")}
+    st.dataframe(pd.DataFrame(blend), hide_index=True, width="stretch", column_config=pct)
+    st.caption("Vote unknown is shown on its own and left out of the comparison. Pitches without a date, a portfolio "
+               "benchmark or price data (e.g. delisted stocks) are left out of the averages they can't be measured for.")
+    with st.expander("Each pitch"):
+        st.dataframe(pd.DataFrame(lines), hide_index=True, width="stretch", column_config=pct)
+
+
 def trends_body(rows: list[dict], pf: str | None, mode: str, pick: list[str], years: list[str], key: str):
     if not rows:
         st.info("No pitches match these filters.")
@@ -1897,6 +1962,8 @@ def trends_body(rows: list[dict], pf: str | None, mode: str, pick: list[str], ye
     st.caption("The % above each bar is the share of that period's pitches with a known vote that were added.")
     with st.expander("See the numbers"):
         st.dataframe(pd.DataFrame(yr), hide_index=True, width="stretch", column_config=PCT)
+    if key != "comp":
+        performance_by_vote(rows, key)
 
     for kind, title in (("driver", "Growth driver types"), ("risk", "Risk types")):
         st.subheader(title)
