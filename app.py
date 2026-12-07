@@ -624,6 +624,9 @@ def pitch_history(t: str, all_p: list[dict]):
                 except ValueError:
                     st.error("The date must be YYYY-MM-DD and the price target a number.")
                 else:
+                    if d.strip() and ingest.find_pitch(t, "pitch", d.strip()):
+                        st.error(f"{t} already has a pitch dated {d.strip()}. Edit that one instead of adding a duplicate.")
+                        return
                     pid = db.create_pitch(t, "pitch", None if pf == "(unknown)" else pf, d.strip() or None, v)
                     db.update_pitch(pid, analysts=an or None, recommendation=rec or None, price_target=ptv,
                                     notes=notes or None, extraction_status="skipped")
@@ -1037,6 +1040,18 @@ def similar_section(s):
 
 
 # ================================================================== UPLOAD (single)
+def similar_stock_note(ticker: str, name: str | None, key: str) -> None:
+    """Warn when a ticker that isn't in the library looks like a stock that is (other spelling, exchange or ticker),
+    with a button to use the existing one instead."""
+    if not ticker or db.stock(ticker):
+        return
+    for s_, why in db.lookalike_stocks(ticker, name):
+        st.warning(f"Possible duplicate: **{s_['ticker']}** ({s_.get('name') or 'no name'}) is already in the library "
+                   f"({why}). Use it instead unless this really is a different company.")
+        st.button(f"Use {s_['ticker']} instead", key=f"{key}_use_{s_['ticker']}",
+                  on_click=lambda t_=s_["ticker"]: st.session_state.update(up_ticker=t_))
+
+
 def page_upload():
     st.header("Upload a pitch or a revisit")
     st.caption("Add the write-up, model and deck in any mix of PDF, Word, Excel and PowerPoint. "
@@ -1044,7 +1059,7 @@ def page_upload():
     kind_lbl = st.radio("What are you uploading?", ["New pitch", "Revisit by the PM team"], horizontal=True)
     kind = "pitch" if kind_lbl == "New pitch" else "revisit"
     c1, c2 = st.columns([1, 2])
-    ticker = c1.text_input("Ticker (Yahoo format, e.g. AAPL, 7203.T, SAP.DE)").strip().upper()
+    ticker = c1.text_input("Ticker (Yahoo format, e.g. AAPL, 7203.T, SAP.DE)", key="up_ticker").strip().upper()
     profile = {}
     with c2:
         if ticker:
@@ -1061,6 +1076,7 @@ def page_upload():
                     st.warning(err + " You can type the details below.")
                 if kind == "revisit":
                     st.info("This stock has no original pitch in the library yet; the revisit will still be filed under it.")
+            similar_stock_note(ticker, profile.get("name"), "up")
     with st.expander("Override company name / sector / industry", expanded=bool(ticker) and not profile):
         o1, o2, o3 = st.columns(3)
         name = o1.text_input("Company name", profile.get("name") or "")
@@ -1097,17 +1113,35 @@ def page_upload():
         else:
             st.success(f"AI pitch file looks good: {len(chk['drivers'])} drivers, {len(chk['risks'])} risks, "
                        f"price target {fmt_price(chk['price_target'], chk['price_target_currency'])}.")
+    the_date = pdate.isoformat() if known_date else None
+    if not the_date and ai_text.strip() and not errs:
+        the_date = chk.get("pitch_date") or None
+    dup = ingest.find_pitch(ticker, kind, the_date) if ticker and the_date else None
+    to_existing = False
+    if dup:
+        st.warning(f"**{ticker} already has a {kind} dated {the_date}** in the library "
+                   f"({len(db.documents(dup['id']))} file(s), portfolio {dup['portfolio'] or 'blank'}).")
+        to_existing = st.radio("What should happen?", ["Add these files to the existing one and fill in its blank fields", "Save as a separate "
+                               + kind + " anyway"], key="up_dup").startswith("Add")
     if st.button("Save to library", type="primary", disabled=not (ticker and files)):
         stock, err = ingest.ensure_stock(ticker, {"name": name, "sector": sector, "industry": industry})
         with st.spinner("Reading files…"):
-            pid, warns = ingest.add_pitch(ticker, kind, None if portfolio == AUTO_PF else portfolio,
-                                          pdate.isoformat() if known_date else None, added,
-                                          [(f.name, f.getvalue()) for f in files])
+            if to_existing:
+                pid = dup["id"]
+                warns = ingest.add_files(pid, [(f.name, f.getvalue()) for f in files])
+                filled, conflicts = ingest.fill_blanks(pid, portfolio=None if portfolio == AUTO_PF else portfolio,
+                                                       added=added)
+                st.info("Added to the existing " + kind + ": " + ingest.merge_note(filled, conflicts) + ".")
+            else:
+                pid, warns = ingest.add_pitch(ticker, kind, None if portfolio == AUTO_PF else portfolio,
+                                              the_date if known_date else None, added,
+                                              [(f.name, f.getvalue()) for f in files])
         for w in warns:
             st.warning(w)
-        db.log(who(), f"uploaded {kind}", ticker, f"{len(files)} file(s), portfolio {portfolio}, added {added or 'n/a'}")
+        db.log(who(), f"uploaded {kind}" + (" (added to existing)" if to_existing else ""), ticker,
+               f"{len(files)} file(s), portfolio {portfolio}, added {added or 'n/a'}")
         if ai_text.strip():
-            errs, wrn = ingest.import_ai_file(pid, ai_text, ai_name)
+            errs, wrn = ingest.import_ai_file(pid, ai_text, ai_name, fill_only=to_existing)
             if errs:
                 show_result(errs, wrn)
                 st.warning("The documents are saved. Fix the AI pitch file and import it from the stock page.")
@@ -1120,6 +1154,18 @@ def page_upload():
 
 
 # ================================================================== BULK UPLOAD
+def _combined_dup_note(t: str, company: str | None, kind: str, date: str | None) -> str:
+    if not t:
+        return ""
+    ex = ingest.find_pitch(t, kind, date or None)
+    if ex:
+        return f"Yes: will add to the existing {kind} ({ex['pitch_date'] or 'undated'}) and fill its blanks"
+    sim = [] if db.stock(t) else db.lookalike_stocks(t, company)
+    if sim:
+        return "Looks like " + ", ".join(f"{s_['ticker']} ({why})" for s_, why in sim) + ": change the ticker if same"
+    return "Existing stock, new " + kind if db.stock(t) else "New stock"
+
+
 def page_combined():
     """A combined write-up: one PDF (or Word file) holding several pitches, e.g. a semester's Equity Fund Reports."""
     st.caption("For a file that holds several pitches (e.g. a semester's *Equity Fund Reports* PDF). The library splits "
@@ -1151,19 +1197,22 @@ def page_combined():
                      "Fund named in file": raw.get("fund_named") or "",
                      "Portfolio": (out or {}).get("portfolio") or "",
                      "Pages": str(raw.get("pages") or ""),
-                     "Added?": "Unknown", "Check": " ".join(e) if e else (" ".join(w) if w else "OK")})
+                     "Added?": "Unknown", "Check": " ".join(e) if e else (" ".join(w) if w else "OK"),
+                     "Already in library?": _combined_dup_note(t, raw.get("company"), raw.get("kind") or "pitch",
+                                                               raw.get("pitch_date"))})
     st.markdown(f"**4. Check the {len(rows)} pitches found**" + (f" (the file has {n_pages} pages)" if n_pages else ""))
     st.caption("Set the portfolio and the vote for each one. The write-ups don't record whether a stock got in, "
                "so 'Added?' says Unknown until you change it. 'Pages' is the range inside this file (the cover is page 1).")
     edited = st.data_editor(
         pd.DataFrame(rows), hide_index=True, width="stretch", key=f"comb_tbl_{up.name}_{ai.name}",
-        disabled=["Check", "Fund named in file"],
+        disabled=["Check", "Fund named in file", "Already in library?"],
         column_config={
             "Import": st.column_config.CheckboxColumn(width="small"),
             "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], width="small"),
             "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
             "Added?": st.column_config.SelectboxColumn(options=["Unknown", "Yes", "No"], width="small", required=True),
             "Check": st.column_config.TextColumn(width="large"),
+            "Already in library?": st.column_config.TextColumn(width="medium"),
         })
     if is_pdf:
         bad = [r["Ticker"] for _, r in edited.iterrows() if r["Import"] and not split.parse_pages(r["Pages"], n_pages)]
@@ -1172,35 +1221,34 @@ def page_combined():
     if not st.button("Create these pitches", type="primary"):
         return
     log = []
-    by_t = {(raw.get("ticker") or "").strip().upper(): (out, raw) for out, _, _, raw in entries}
     stem = up.name.rsplit(".", 1)[0]
     with db.deferred_push():
-        for _, r in edited.iterrows():
+        for i, (_, r) in enumerate(edited.iterrows()):
             t = (r["Ticker"] or "").strip().upper()
-            if not r["Import"] or not t or t not in by_t:
+            if not r["Import"] or not t or i >= len(entries):
                 continue
-            out, raw = by_t[t]
+            out, _, _, raw = entries[i]  # by row, so a stock that appears twice in the file keeps both entries
             raw = dict(raw, ticker=t, kind=r["Type"], pitch_date=r["Date"] or None,
                        portfolio=r["Portfolio"] or raw.get("portfolio"))
             date = r["Date"] or None
             piece, note = (split.pdf_pages(data, r["Pages"]) if is_pdf else (None, "not a PDF"))
             fname = f"{t}_{date or 'undated'}_{stem}.pdf" if piece else up.name
-            ingest.ensure_stock(t, {"name": raw.get("company"), "sector": raw.get("sector"), "industry": raw.get("industry")})
+            ingest.ensure_stock(t, {"name": raw.get("company"), "sector": raw.get("sector"), "industry": raw.get("industry")},
+                                only_blank=True)
             existing = ingest.find_pitch(t, r["Type"], date)
+            merged = ""
             if existing:
                 pid = existing["id"]
                 ingest.add_files(pid, [(fname, piece or data)])
-                upd = {k: v for k, v in (("portfolio", r["Portfolio"]),
-                                         ("added", r["Added?"] if r["Added?"] in ("Yes", "No") else None)) if v}
-                if upd:
-                    db.update_pitch(pid, **upd)
+                merged = " · " + ingest.merge_note(*ingest.fill_blanks(pid, portfolio=r["Portfolio"] or None,
+                                                                       added=r["Added?"]))
             else:
                 pid, _ = ingest.add_pitch(t, r["Type"], r["Portfolio"] or None, date, r["Added?"] or None,
                                           [(fname, piece or data)])
-            e2, w2 = ingest.import_ai_file(pid, json.dumps(raw), f"{t}_ai_from_{stem}.json")
+            e2, w2 = ingest.import_ai_file(pid, json.dumps(raw), f"{t}_ai_from_{stem}.json", fill_only=bool(existing))
             db.log(who(), "imported from combined write-up", t, f"{up.name} ({note})")
             log.append((("❌ " if e2 else "✅ ") + f"{t} {r['Type']} {date or ''}: "
-                       + (" ".join(e2) if e2 else ("added to the existing pitch" if existing else "created"))
+                       + (" ".join(e2) if e2 else ("added to the existing pitch" + merged if existing else "created"))
                        + (f" · {note}" if piece else " · whole file attached"), w2))
     for line, notes_ in log:
         st.write(line)
@@ -1290,13 +1338,22 @@ def page_bulk():
     bad_dates = [d for d in edited["date"].fillna("") if d and not _is_date(d)]
     if bad_dates:
         st.warning(f"Fix these dates (use YYYY-MM-DD): {', '.join(sorted(set(bad_dates)))}")
+    dup_lines = bulk_duplicate_check(edited.fillna(""), merge)
+    if dup_lines:
+        with st.expander(f"⚠️ Duplicate check: {len(dup_lines)} thing(s) to look at", expanded=True):
+            st.markdown("\n".join(f"- {x}" for x in dup_lines))
     if st.button("Import", type="primary", disabled=bool(len(missing) or bad_dates) or (edited.empty and not ai_files)):
         edited = edited.fillna("")
-        groups = edited.groupby(["ticker", "type", "date", "portfolio", "added"], dropna=False)
+        edited["ticker"] = edited["ticker"].astype(str).str.strip().str.upper()
+        edited["date"] = edited["date"].astype(str).str.strip()
+        # One pitch per stock, type and date: files of the same pitch stay together even if their rows differ
+        # in portfolio or vote (the first non-blank value wins).
+        groups = edited.groupby(["ticker", "type", "date"], dropna=False, sort=False)
         bar = st.progress(0.0)
-        log = []
-        for n, ((tk, kind, date, pf, added), g) in enumerate(groups, start=1):
-            tk = tk.strip().upper()
+        log, merged_ids = [], set()
+        for n, ((tk, kind, date), g) in enumerate(groups, start=1):
+            pf = next((x for x in g["portfolio"] if x and x != AUTO_PF), AUTO_PF)
+            added = next((x for x in g["added"] if x in ("Yes", "No")), next((x for x in g["added"] if x), ""))
             _, err = ingest.ensure_stock(tk)
             if err:
                 log.append(f"⚠️ {tk}: {err}")
@@ -1304,8 +1361,12 @@ def page_bulk():
             existing = ingest.find_pitch(tk, kind, date or None) if merge else None
             if existing:
                 pid = existing["id"]
+                merged_ids.add(pid)
                 warns = ingest.add_files(pid, files_g)
-                msg = f"added {len(g)} file(s) to the existing {kind} of {existing['pitch_date'] or 'unknown date'}"
+                note = ingest.merge_note(*ingest.fill_blanks(pid, portfolio=None if pf in (AUTO_PF, "") else pf,
+                                                             added=added, pitch_date=date or None))
+                msg = (f"added {len(g)} file(s) to the existing {kind} of {existing['pitch_date'] or 'unknown date'}"
+                       f" ({note})")
             else:
                 pid, warns = ingest.add_pitch(tk, kind, None if pf in (AUTO_PF, "") else pf, date or None, added or None, files_g)
                 msg = f"new {kind} with {len(g)} file(s)"
@@ -1314,14 +1375,41 @@ def page_bulk():
             bar.progress(n / max(len(groups), 1))
         st.success(f"Done: {len(groups)} pitch(es) created or updated.")
         db.log(who(), "bulk upload", None, f"{len(groups)} pitch(es), {len(edited)} file(s)")
-        log += import_many_ai_files(ai_files)
+        log += import_many_ai_files(ai_files, fill_ids=merged_ids)
         for line in log:
             st.write(line)
 
 
-def import_many_ai_files(ai_files: list[tuple[str, bytes]]) -> list[str]:
+def bulk_duplicate_check(edited: pd.DataFrame, merge: bool) -> list[str]:
+    """What in a bulk-upload table would duplicate the library: tickers that look like a stock already in it under
+    another ticker, and pitches that already exist (merged when the merge box is ticked, duplicated if not)."""
+    out, seen = [], set()
+    for _, r in edited.iterrows():
+        tk = str(r["ticker"]).strip().upper()
+        if not tk:
+            continue
+        if tk not in seen:
+            seen.add(tk)
+            for s_, why in ([] if db.stock(tk) else db.lookalike_stocks(tk)):
+                out.append(f"**{tk}** looks like **{s_['ticker']}** ({s_.get('name') or 'no name'}), already in the "
+                           f"library ({why}). Change the ticker to {s_['ticker']} in the table if it's the same company.")
+        key = (tk, r["type"], str(r["date"]).strip())
+        if key in seen:
+            continue
+        seen.add(key)
+        ex = ingest.find_pitch(tk, r["type"], key[2] or None)
+        if ex:
+            when = ex["pitch_date"] or "undated"
+            out.append(f"**{tk}** already has a {r['type']} ({when}): " + (
+                "these files will be **added to it** and its blank fields filled in (existing values are kept)." if merge else
+                "the merge box is off, so a **second copy** will be created."))
+    return out
+
+
+def import_many_ai_files(ai_files: list[tuple[str, bytes]], fill_ids: set | None = None) -> list[str]:
     """Match each AI pitch file (or each entry of a bulk file) to its pitch by ticker, type and date and import it.
-    Returns log lines."""
+    For pitches in fill_ids (already in the library before a bulk upload merged into them), only blank fields are
+    filled. Returns log lines."""
     log = []
     for name, data in ai_files:
         entries, errs, notes = aifile.read_many(aifile.decode(data))
@@ -1339,7 +1427,7 @@ def import_many_ai_files(ai_files: list[tuple[str, bytes]]) -> list[str]:
             if not p:
                 log.append(f"❌ {label}: {why}")
                 continue
-            errs, wrn = ingest.import_ai_file(p["id"], json.dumps(raw), name)
+            errs, wrn = ingest.import_ai_file(p["id"], json.dumps(raw), name, fill_only=p["id"] in (fill_ids or ()))
             if errs:
                 log.append(f"❌ {label}: " + " ".join(errs))
             else:
@@ -1363,7 +1451,8 @@ def page_library():
     if not stocks:
         st.info("Empty. Upload a pitch first.")
         return
-    names = ["Stocks", "Bulk edit pitches", "Auto-fill missing info", "Import AI files"] if is_editor() else ["Stocks"]
+    names = (["Stocks", "Bulk edit pitches", "Auto-fill missing info", "Possible duplicates", "Import AI files"]
+             if is_editor() else ["Stocks"])
     tabs = st.tabs(names)
     with tabs[0]:
         blanks = db.gaps()
@@ -1394,6 +1483,8 @@ def page_library():
     with tabs[2]:
         auto_fill()
     with tabs[3]:
+        duplicates_tab()
+    with tabs[4]:
         st.caption("Each file is matched to its pitch or revisit by ticker, type and date.")
         many = st.file_uploader("AI pitch files", type=["json", "txt"], accept_multiple_files=True, key="lib_ai")
         if st.button("Import them", disabled=not many):
@@ -1501,6 +1592,56 @@ def bulk_edit():
         st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
         st.success(f"Set {field} to {val} on {len(sel)} pitch(es).")
         st.rerun()
+
+
+def duplicates_tab():
+    """Stocks that look like the same company under two tickers, and pitches entered twice (same stock, type, date)."""
+    if st.session_state.get("dup_msg"):
+        st.success(st.session_state.pop("dup_msg"))
+    st.caption("Uploads now warn before adding a duplicate. This tab finds the ones already in the library.")
+    st.subheader("Same company under two tickers")
+    pairs = db.duplicate_stocks()
+    if not pairs:
+        st.success("None found.")
+    for i, (a, b, why) in enumerate(pairs):
+        na, nb = (db.one("SELECT COUNT(*) AS n FROM pitches WHERE ticker=?", (x["ticker"],))["n"] for x in (a, b))
+        c1, c2 = st.columns([3, 2])
+        c1.markdown(f"**{a['ticker']}** ({a.get('name') or 'no name'}, {na} pitch(es)) and "
+                    f"**{b['ticker']}** ({b.get('name') or 'no name'}, {nb} pitch(es)): {why}.")
+        keep = c2.selectbox("Keep the ticker", [a["ticker"], b["ticker"]], key=f"dup_keep_{i}",
+                            label_visibility="collapsed", format_func=lambda k: f"Merge into {k}")
+        if c2.button("Merge", key=f"dup_go_{i}"):
+            old = b["ticker"] if keep == a["ticker"] else a["ticker"]
+            with db.deferred_push():
+                db.rename_ticker(old, keep)
+                db.log(who(), "merged duplicate stock", keep, f"{old} -> {keep}")
+            st.session_state.dup_msg = f"Merged {old} into {keep}. Same-date pitches, if any, are listed below."
+            st.rerun()
+    st.subheader("Pitches entered twice")
+    groups = db.duplicate_pitches()
+    if not groups:
+        st.success("None found.")
+        return
+    st.caption("Same stock, type and date. **Combine** keeps the copy with the most files and the AI pitch file, "
+               "moves the other copies' files into it, fills its blank fields from them, then deletes the copies.")
+    for i, g in enumerate(groups):
+        keep = max(g, key=lambda p: (p["extraction_status"] == "done", p["n_docs"], -p["id"]))
+        c1, c2 = st.columns([5, 1])
+        c1.markdown(f"**{g[0]['ticker']}** {g[0]['kind']} {g[0]['pitch_date']}: {len(g)} copies")
+        c1.dataframe(pd.DataFrame([{"Keep": "✓" if p["id"] == keep["id"] else "", "Portfolio": p["portfolio"] or "",
+                                    "Vote": vote_word(p["added"], p["kind"]), "Files": p["n_docs"],
+                                    "AI pitch file": "yes" if p["extraction_status"] == "done" else "no",
+                                    "Price target": p["price_target"], "Analysts": p["analysts"] or ""} for p in g]),
+                     hide_index=True, width="stretch")
+        with c2:
+            st.write("")
+            if st.button("Combine", key=f"dupp_{i}", type="primary"):
+                with db.deferred_push():
+                    db.merge_pitches(keep["id"], [p["id"] for p in g if p["id"] != keep["id"]])
+                    db.log(who(), "combined duplicate pitches", g[0]["ticker"],
+                           f"{g[0]['kind']} {g[0]['pitch_date']}: {len(g)} -> 1")
+                st.session_state.dup_msg = f"Combined {len(g)} copies of {g[0]['ticker']} {g[0]['pitch_date']} into one."
+                st.rerun()
 
 
 def _bulk_delete(sel: list[int], shown_rows: list[dict]) -> None:

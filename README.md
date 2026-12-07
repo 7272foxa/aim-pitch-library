@@ -143,6 +143,19 @@ industry, then in the summary and drivers/risks, then in the full document text)
 - *Auto-fill missing info*: suggests blank company details, dates, portfolios, price targets and recommendations from
   Yahoo, the SEC and the write-ups; nothing is saved until you tick and save. Votes are never guessed.
 
+**Duplicate checks**: uploads check the library before adding anything.
+- *Same company, another ticker*: a ticker that isn't in the library but looks like one that is (`BRK-B` vs `BRK.B`,
+  `NESN` vs `NESN.SW`, or the same company name) gets a warning, with a button on the upload page to use the existing
+  ticker. Bulk upload and combined write-ups show the same warning before you import.
+- *Same pitch again* (same ticker, type and date): the upload page asks whether to add the files to the existing pitch
+  or save a separate one; bulk upload adds to it when the merge box is ticked (default); combined write-ups always add
+  to it; *Record an earlier pitch* refuses a date that already exists.
+- When an upload goes into an existing pitch, it **fills in that pitch's blank fields** (portfolio, vote, analysts,
+  recommendation, price target, summary, and drivers/risks/KPIs if it has none). Values already there are kept, and
+  any the upload disagrees with are listed so you can fix them by hand.
+- *Library > Possible duplicates* finds the ones already in the library: merge two tickers of the same company, or
+  combine copies of the same pitch into one (files move over, blanks are filled, the copies are deleted).
+
 **Stock page** tabs:
 - *Episode (now)*: return since the original pitch date, on its own and vs. the benchmark (ACWX for International,
   IWM for Small Cap; add more portfolios in Settings), upside to the pitch price target, key numbers, the last

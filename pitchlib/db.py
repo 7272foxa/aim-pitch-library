@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 import os
 import sqlite3
 import threading
@@ -250,6 +252,78 @@ def upsert_stock(ticker: str, name=None, sector=None, industry=None, industry_ke
         )
 
 
+_NAME_FILLER = {"inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "llc", "lp",
+                "sa", "ag", "nv", "se", "spa", "ab", "asa", "as", "oyj", "kk", "bhd", "tbk", "the", "holdings", "holding",
+                "group", "class", "cl", "ordinary", "shares", "share", "adr", "ads", "sponsored", "new", "de", "a", "b"}
+
+
+def norm_ticker(ticker: str) -> str:
+    """Ticker in one spelling: upper case, '-' and '/' read as '.', spaces dropped (BRK-B, brk.b -> BRK.B)."""
+    return re.sub(r"\s+", "", (ticker or "").upper()).replace("-", ".").replace("/", ".")
+
+
+def base_ticker(ticker: str) -> str:
+    """Ticker without its exchange suffix (NESN.SW -> NESN, 7203.T -> 7203). A one-letter suffix after letters is
+    read as a share class and kept (BRK.B)."""
+    t = norm_ticker(ticker)
+    head, _, tail = t.rpartition(".")
+    if not head:
+        return t
+    if len(tail) >= 2 or head.isdigit():
+        return head
+    return t
+
+
+def norm_name(name: str) -> str:
+    """Company name without punctuation and filler words (Apple Inc. -> apple, The Coca-Cola Company -> coca cola)."""
+    plain = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
+    words = re.sub(r"[^a-z0-9]+", " ", plain.replace(".", "").replace("&", " and ")).split()
+    return " ".join(w for w in words if w not in _NAME_FILLER)
+
+
+def lookalike_stocks(ticker: str, name: str | None = None) -> list[tuple[dict, str]]:
+    """Stocks already in the library that look like the same company under another ticker:
+    the same ticker spelled differently (BRK-B / BRK.B), the same ticker on another exchange (NESN / NESN.SW),
+    or the same company name. The exact ticker itself is left out. Returns [(stock, why)]."""
+    t = (ticker or "").strip().upper()
+    nt, bt, nn = norm_ticker(t), base_ticker(t), norm_name(name or "")
+    out = []
+    for s in rows("SELECT * FROM stocks"):
+        if s["ticker"] == t:
+            continue
+        why = None
+        if t and norm_ticker(s["ticker"]) == nt:
+            why = "same ticker, written differently"
+        elif t and base_ticker(s["ticker"]) == bt:
+            why = "same ticker on another exchange"
+        elif nn and len(nn) >= 3 and norm_name(s.get("name") or "") == nn:
+            why = "same company name"
+        if why:
+            out.append((s, why))
+    return out
+
+
+def duplicate_stocks() -> list[tuple[dict, dict, str]]:
+    """Pairs of stocks in the library that look like the same company: [(a, b, why)], each pair once."""
+    seen, out = set(), []
+    for s in rows("SELECT * FROM stocks ORDER BY ticker"):
+        for other, why in lookalike_stocks(s["ticker"], s.get("name")):
+            key = tuple(sorted((s["ticker"], other["ticker"])))
+            if key not in seen:
+                seen.add(key)
+                out.append((s, other, why))
+    return out
+
+
+def duplicate_pitches() -> list[list[dict]]:
+    """Groups of two or more pitches (or revisits) of the same stock, type and date."""
+    groups = rows("""SELECT ticker, kind, pitch_date FROM pitches WHERE pitch_date IS NOT NULL AND pitch_date <> ''
+                     GROUP BY ticker, kind, pitch_date HAVING COUNT(*) > 1 ORDER BY ticker, pitch_date""")
+    return [rows("""SELECT p.*, (SELECT COUNT(*) FROM documents d WHERE d.pitch_id = p.id) AS n_docs
+                    FROM pitches p WHERE ticker=? AND kind=? AND pitch_date=? ORDER BY id""",
+                 (g["ticker"], g["kind"], g["pitch_date"])) for g in groups]
+
+
 def set_website(ticker: str, website: str) -> None:
     execute("UPDATE stocks SET website=? WHERE ticker=? AND (website IS NULL OR website='')", (website, ticker.upper()))
 
@@ -322,6 +396,37 @@ def delete_pitch(pitch_id: int) -> None:
         c.execute("DELETE FROM comps WHERE pitch_id=?", (pitch_id,))
         c.execute("DELETE FROM documents WHERE pitch_id=?", (pitch_id,))
         c.execute("DELETE FROM pitches WHERE id=?", (pitch_id,))
+
+
+def merge_pitches(keep_id: int, other_ids: list[int]) -> None:
+    """Fold duplicate pitches into one: their files move to the kept pitch, blank fields of the kept pitch are filled
+    from them, and their drivers, risks, KPIs and comps move over only if the kept pitch has none. Then they are deleted."""
+    keep = one("SELECT * FROM pitches WHERE id=?", (keep_id,))
+    fill_cols = ["portfolio", "pitch_date", "analysts", "recommendation", "price_target", "price_target_currency",
+                 "price_at_pitch", "exec_summary", "catalysts", "notes"]
+    with connect() as c:
+        for oid in other_ids:
+            o = dict(c.execute("SELECT * FROM pitches WHERE id=?", (oid,)).fetchone() or {})
+            if not o or oid == keep_id:
+                continue
+            c.execute("UPDATE documents SET pitch_id=? WHERE pitch_id=?", (keep_id, oid))
+            if not c.execute("SELECT 1 FROM items WHERE pitch_id=? LIMIT 1", (keep_id,)).fetchone():
+                c.execute("UPDATE items SET pitch_id=? WHERE pitch_id=?", (keep_id, oid))
+                if o.get("extraction_status") == "done":
+                    c.execute("UPDATE pitches SET extraction_status='done' WHERE id=?", (keep_id,))
+            if not c.execute("SELECT 1 FROM comps WHERE pitch_id=? LIMIT 1", (keep_id,)).fetchone():
+                c.execute("UPDATE comps SET pitch_id=? WHERE pitch_id=?", (keep_id, oid))
+            upd = {k: o[k] for k in fill_cols if k in o and k in keep and (keep[k] is None or keep[k] == "")
+                   and o[k] not in (None, "")}
+            if keep.get("added") not in ("Yes", "No") and o.get("added") in ("Yes", "No"):
+                upd["added"] = o["added"]
+            if upd:
+                c.execute(f"UPDATE pitches SET {', '.join(k + '=?' for k in upd)} WHERE id=?", (*upd.values(), keep_id))
+                keep.update(upd)
+    for oid in other_ids:
+        if oid != keep_id:
+            delete_pitch(int(oid))  # its files already moved, so only the leftovers go
+    reindex(keep_id)
 
 
 def delete_pitches(pitch_ids: list[int], drop_empty_stocks: bool = True) -> list[str]:

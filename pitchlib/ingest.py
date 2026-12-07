@@ -13,10 +13,13 @@ def safe_name(name: str) -> str:
     return re.sub(r"[^\w.\-]+", "_", name)
 
 
-def ensure_stock(ticker: str, overrides: dict | None = None) -> tuple[dict, str | None]:
-    """Make sure the stock exists, auto-filling name/sector/industry from Yahoo Finance."""
+def ensure_stock(ticker: str, overrides: dict | None = None, only_blank: bool = False) -> tuple[dict, str | None]:
+    """Make sure the stock exists, auto-filling name/sector/industry from Yahoo Finance.
+    only_blank: the overrides only fill company fields that are blank (for re-uploads of a stock already in the library)."""
     ticker = ticker.strip().upper()
     existing = db.stock(ticker)
+    if only_blank and existing and overrides:
+        overrides = {k: v for k, v in overrides.items() if not (existing.get(k) or "").strip()}
     err = None
     profile = {}
     if not existing or not existing.get("name"):
@@ -69,9 +72,65 @@ def find_pitch(ticker: str, kind: str, pitch_date: str | None) -> dict | None:
     return None
 
 
-def import_ai_file(pitch_id: int, text: str, filename: str = "ai_pitch_file.json") -> tuple[list[str], list[str]]:
+def fill_blanks(pitch_id: int, **values) -> tuple[list[str], list[str]]:
+    """Fill fields of an existing pitch that are blank from a new upload of the same pitch. Values already there are
+    kept; a different new value is reported as a conflict. A vote of Unknown counts as blank.
+    Returns (filled labels, conflict notes)."""
+    p = db.pitch(pitch_id)
+    filled, conflicts, upd = [], [], {}
+    for col, new in values.items():
+        if new is None or (isinstance(new, str) and not new.strip()) or (col == "added" and new not in ("Yes", "No")):
+            continue
+        if isinstance(new, (list, dict)) and not new:
+            continue
+        cur = p.get(col)
+        blank = (cur is None or (isinstance(cur, (str, list, dict)) and not (cur.strip() if isinstance(cur, str) else cur))
+                 or (col == "added" and cur not in ("Yes", "No")))
+        label = FIELD_LABELS.get(col, col)
+        if blank:
+            upd[col] = new
+            filled.append(label)
+        elif col not in ("catalysts", "price_target_currency") and not _same(cur, new):
+            conflicts.append(f"{label} '{_short(cur)}' (the new upload says '{_short(new)}')")
+    if upd:
+        db.update_pitch(pitch_id, **upd)
+    return filled, conflicts
+
+
+def _same(a, b) -> bool:
+    try:
+        return abs(float(a) - float(b)) < 1e-9
+    except (TypeError, ValueError):
+        return " ".join(str(a).split()).lower() == " ".join(str(b).split()).lower()
+
+
+def _short(x, n: int = 60) -> str:
+    x = " ".join(str(x).split())
+    return x if len(x) <= n else x[:n - 1] + "…"
+
+
+FIELD_LABELS = {"portfolio": "portfolio", "added": "vote", "pitch_date": "date", "analysts": "analysts",
+                "recommendation": "recommendation", "price_target": "price target",
+                "price_target_currency": "price target currency", "price_at_pitch": "price at pitch",
+                "exec_summary": "thesis summary", "catalysts": "catalysts"}
+
+
+def merge_note(filled: list[str], conflicts: list[str]) -> str:
+    """One line for the upload log about what a merge into an existing pitch filled in or kept."""
+    parts = []
+    if filled:
+        parts.append("filled blank " + ", ".join(filled))
+    if conflicts:
+        parts.append("kept existing values where the upload differs: " + "; ".join(conflicts))
+    return ". ".join(parts) if parts else "no blank fields to fill"
+
+
+def import_ai_file(pitch_id: int, text: str, filename: str = "ai_pitch_file.json",
+                   fill_only: bool = False) -> tuple[list[str], list[str]]:
     """Check a student's AI pitch file and load it into the pitch. Returns (errors, warnings).
-    On errors nothing is changed. The checked file is saved next to the pitch's documents."""
+    On errors nothing is changed. The checked file is saved next to the pitch's documents.
+    fill_only (a re-upload of a pitch already in the library): only blank fields are filled, values already there are
+    kept (differences are listed in the warnings), and drivers/risks/KPIs are loaded only if the pitch has none."""
     p = db.pitch(pitch_id)
     out, errors, warns = aifile.read(text, expect_ticker=p["ticker"], expect_kind=p["kind"])
     if errors:
@@ -110,7 +169,17 @@ def import_ai_file(pitch_id: int, text: str, filename: str = "ai_pitch_file.json
         fields["pitch_date"] = out["pitch_date"]
     elif p.get("pitch_date") and out["pitch_date"] and out["pitch_date"] != p["pitch_date"]:
         warns.append(f"The file says {out['pitch_date']} but the library has {p['pitch_date']}; kept the library's date.")
-    db.update_pitch(pitch_id, **fields)
+    has_items = bool(db.one("SELECT 1 FROM items WHERE pitch_id=? LIMIT 1", (pitch_id,)))
+    if fill_only:
+        keep_status = {k: fields.pop(k) for k in ("extraction_status", "extraction_error")}
+        filled, conflicts = fill_blanks(pitch_id, **fields)
+        if not has_items:
+            db.update_pitch(pitch_id, **keep_status)
+        if filled:
+            warns.append("Filled blank " + ", ".join(filled) + " on the existing pitch.")
+        warns += [f"Kept the existing {c}" for c in conflicts]
+    else:
+        db.update_pitch(pitch_id, **fields)
     s = db.stock(p["ticker"]) or {}
     fill = {k: out[k] for k in ("sector", "industry") if out.get(k) and not s.get(k)}
     if out.get("company") and not s.get("name"):
@@ -120,6 +189,11 @@ def import_ai_file(pitch_id: int, text: str, filename: str = "ai_pitch_file.json
     if fill:
         db.upsert_stock(p["ticker"], **{**{k: s.get(k) for k in ("name", "sector", "industry", "industry_key", "country", "currency")}, **fill})
     items = [dict(it, type="driver") for it in out["drivers"]] + [dict(it, type="risk") for it in out["risks"]]
+    if fill_only and has_items:
+        warns.append("The existing pitch already has drivers, risks and KPIs, so they were kept. To replace them, "
+                     "use Replace the AI pitch file on the stock page.")
+        db.reindex(pitch_id)
+        return [], warns
     db.replace_extraction(pitch_id, p["ticker"], items, out["comps"])
     db.save_file(p["ticker"], pitch_id, "ai_pitch_file.json", json.dumps(out, indent=2).encode("utf-8"))
     db.reindex(pitch_id)
