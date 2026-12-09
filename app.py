@@ -1341,6 +1341,13 @@ def page_combined():
     st.caption("For files that hold several pitches each (e.g. a semester's *Equity Fund Reports* PDF). Upload one, "
                "several, or a **.zip** of them. The library splits each file so every stock gets only its own pages "
                "as its original document.")
+    if st.session_state.get("comb_result"):
+        with st.container(border=True):
+            st.markdown("**Last import**")
+            _show_comb_result()
+            if st.button("Clear", key="comb_clear"):
+                st.session_state.pop("comb_result", None)
+                st.rerun()
     st.markdown("**1. Upload the combined file(s)**")
     ups = st.file_uploader("Combined write-ups (.pdf, .docx, or a .zip of them)", type=["pdf", "docx", "zip"],
                            accept_multiple_files=True, key="comb_file")
@@ -1434,47 +1441,87 @@ def page_combined():
         st.warning("No file picked for: " + ", ".join(nofile) + ". They will be skipped.")
     if bad:
         st.warning("No usable page range for: " + ", ".join(bad) + ". They will get their whole file.")
-    if not st.button("Create these pitches", type="primary"):
+    n_tick = sum(1 for _, r in edited.iterrows() if r["Import"] and (r["Ticker"] or "").strip() and r["File"] in files)
+    if not st.button(f"Create these pitches ({n_tick})", type="primary", key="comb_go", disabled=not n_tick):
+        if not n_tick:
+            st.caption("Tick Import (and pick a File) for at least one row to create pitches.")
         return
-    log = []
-    with db.deferred_push():
-        for i, (_, r) in enumerate(edited.iterrows()):
-            t = (r["Ticker"] or "").strip().upper()
-            fn = r["File"]
-            if not r["Import"] or not t or i >= len(entries) or fn not in files:
-                continue
-            data = files[fn]
-            stem = Path(fn).stem
-            out, _, _, raw, _ = entries[i]  # by row, so a stock that appears twice keeps both entries
-            raw = dict(raw, ticker=t, kind=r["Type"], pitch_date=r["Date"] or None,
-                       portfolio=r["Portfolio"] or raw.get("portfolio"))
-            date = r["Date"] or None
-            piece, note = (split.pdf_pages(data, r["Pages"]) if fn.lower().endswith(".pdf") else (None, "not a PDF"))
-            fname = f"{t}_{date or 'undated'}_{stem}.pdf" if piece else Path(fn).name
-            ingest.ensure_stock(t, {"name": raw.get("company"), "sector": raw.get("sector"), "industry": raw.get("industry")},
-                                only_blank=True)
-            existing = ingest.find_pitch(t, r["Type"], date)
-            merged = ""
-            if existing:
-                pid = existing["id"]
-                ingest.add_files(pid, [(fname, piece or data)])
-                merged = " · " + ingest.merge_note(*ingest.fill_blanks(pid, portfolio=r["Portfolio"] or None,
-                                                                       added=r["Added?"]))
-            else:
-                pid, _ = ingest.add_pitch(t, r["Type"], r["Portfolio"] or None, date, r["Added?"] or None,
-                                          [(fname, piece or data)])
-            e2, w2 = ingest.import_ai_file(pid, json.dumps(raw), f"{t}_ai_from_{stem}.json", fill_only=bool(existing))
-            db.log(who(), "imported from combined write-up", t, f"{Path(fn).name} ({note})")
-            log.append((("❌ " if e2 else "✅ ") + f"{t} {r['Type']} {date or ''}"
+    log, n_ok, n_bad = [], 0, 0
+    prog = st.progress(0.0, text="Starting…")
+    todo = [(i, r) for i, (_, r) in enumerate(edited.iterrows())
+            if r["Import"] and (r["Ticker"] or "").strip() and i < len(entries) and r["File"] in files]
+    for k, (i, r) in enumerate(todo):
+        t = r["Ticker"].strip().upper()
+        fn = r["File"]
+        date = r["Date"] or None
+        prog.progress(k / len(todo), text=f"{k + 1} of {len(todo)}: {t} ({Path(fn).name}, pages {r['Pages'] or 'all'})")
+        try:
+            with db.deferred_push():
+                data = files[fn]
+                stem = Path(fn).stem
+                out, _, _, raw, _ = entries[i]  # by row, so a stock that appears twice keeps both entries
+                raw = dict(raw, ticker=t, kind=r["Type"], pitch_date=date,
+                           portfolio=r["Portfolio"] or raw.get("portfolio"))
+                piece, note = (split.pdf_pages(data, r["Pages"]) if fn.lower().endswith(".pdf") else (None, "not a PDF"))
+                fname = f"{t}_{date or 'undated'}_{stem}.pdf" if piece else Path(fn).name
+                ingest.ensure_stock(t, {"name": raw.get("company"), "sector": raw.get("sector"),
+                                        "industry": raw.get("industry")}, only_blank=True)
+                existing = ingest.find_pitch(t, r["Type"], date)
+                merged = ""
+                if existing:
+                    pid = existing["id"]
+                    ingest.add_files(pid, [(fname, piece or data)])
+                    merged = " · " + ingest.merge_note(*ingest.fill_blanks(pid, portfolio=r["Portfolio"] or None,
+                                                                           added=r["Added?"]))
+                else:
+                    pid, _ = ingest.add_pitch(t, r["Type"], r["Portfolio"] or None, date, r["Added?"] or None,
+                                              [(fname, piece or data)])
+                e2, w2 = ingest.import_ai_file(pid, json.dumps(raw), f"{t}_ai_from_{stem}.json", fill_only=bool(existing))
+                db.log(who(), "imported from combined write-up", t, f"{Path(fn).name} ({note})")
+            n_ok += 1
+            log.append((("⚠️ " if e2 else "✅ ") + f"{t} {r['Type']} {date or ''}"
                         + (f" ({Path(fn).name})" if len(names) > 1 else "") + ": "
-                        + (" ".join(e2) if e2 else ("added to the existing pitch" + merged if existing else "created"))
+                        + ("saved, but the AI entry did not import: " + " ".join(e2) if e2
+                           else ("added to the existing pitch" + merged if existing else "created"))
                         + (f" · {note}" if piece else " · whole file attached"), w2))
-    for line, notes_ in log:
+        except Exception as ex:  # noqa: BLE001 - one bad stock must not stop the rest or vanish silently
+            n_bad += 1
+            log.append((f"❌ {t} {r['Type']} {date or ''}: not imported. {type(ex).__name__}: {ex}", []))
+            try:
+                db.log(who(), "combined write-up import failed", t, f"{Path(fn).name}: {type(ex).__name__}: {ex}")
+            except Exception:  # noqa: BLE001
+                pass
+        if (k + 1) % 5 == 0:  # save as we go, so a cut-off run keeps what it finished
+            try:
+                db.flush()
+            except Exception as ex:  # noqa: BLE001
+                log.append((f"❌ Could not save to the club storage: {ex}", []))
+    prog.progress(1.0, text="Saving the library…")
+    try:
+        db.flush()
+        saved = True
+    except Exception as ex:  # noqa: BLE001
+        saved = False
+        log.append((f"❌ Could not save the library to the club storage: {ex}. Try the import again.", []))
+    prog.empty()
+    st.session_state.comb_result = {"log": log, "ok": n_ok, "bad": n_bad, "saved": saved}
+    st.rerun()  # show the result in the "Last import" box at the top, where it stays until cleared
+
+
+def _show_comb_result():
+    res = st.session_state.get("comb_result")
+    if not res:
+        return
+    if res["ok"] and res["saved"]:
+        st.success(f"Imported {res['ok']} pitch(es)." + (f" {res['bad']} failed (see below)." if res["bad"] else "")
+                   + " Open each stock from Search to check it.")
+    else:
+        st.error(f"Imported {res['ok']}, failed {res['bad']}." + ("" if res["saved"] else " The library was not saved."))
+    for line, notes_ in res["log"]:
         st.write(line)
         if notes_:
             with st.expander(f"{len(notes_)} note(s) to check"):
                 st.markdown("\n".join(f"- {n}" for n in notes_))
-    st.success("Done. Open each stock from Search to check it.")
 
 
 def page_bulk():

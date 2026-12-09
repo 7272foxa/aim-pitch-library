@@ -142,6 +142,15 @@ def deferred_push():
                 cloud.push_db(DB_PATH)
 
 
+def flush() -> None:
+    """Upload the database now if it changed, even inside deferred_push (e.g. partway through a long import,
+    so the stocks done so far are saved if the run is cut off)."""
+    if getattr(_state, "dirty", False):
+        _state.dirty = False
+        if cloud.enabled():
+            cloud.push_db(DB_PATH)
+
+
 def init() -> None:
     """Create the data folder and tables. With Supabase set up, first download the saved library (once per run)."""
     global _ready
