@@ -143,8 +143,8 @@ def _info(t):
 
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
-def _perf(t, b, since, until=None):
-    r = market.performance(t, b, since, until)
+def _perf(t, b, since, until=None, sec=None):
+    r = market.performance(t, b, since, until, sec)
     return _check(r, not r[-1] and r[0] is not None)
 
 
@@ -174,7 +174,7 @@ def _logo(t, website):
 
 def c_lookup(t): return _miss_ok(_lookup, t)  # noqa: E704
 def c_info(t): return _miss_ok(_info, t)  # noqa: E704
-def c_perf(t, b, since, until=None): return _miss_ok(_perf, t, b, since, until)  # noqa: E704
+def c_perf(t, b, since, until=None, sec=None): return _miss_ok(_perf, t, b, since, until, sec)  # noqa: E704
 def c_results(t): return _miss_ok(_results, t)  # noqa: E704
 def c_measure(t, key): return _miss_ok(_measure, t, key)  # noqa: E704
 def c_quick(t): return _miss_ok(_quick, t)  # noqa: E704
@@ -778,7 +778,8 @@ def perf_chart(indexed: pd.DataFrame, ticker: str, bench: str, pitch_date: str):
     pad = max((hi - lo) * 0.08, 1.0)
     x0 = max(pd.Timestamp(pitch_date), long["Date"].min())
     names = list(df.columns)
-    colors = ["#003366", "#C99700"][: len(names)]  # Marquette blue for the stock, gold for the benchmark
+    # Marquette blue for the stock, gold for the benchmark, grey for the sector ETF
+    colors = ["#003366", "#C99700", "#7d8a9a"][: len(names)]
     base = alt.Chart(long).encode(
         x=alt.X("Date:T", title=None, scale=alt.Scale(domain=[x0.isoformat(), long["Date"].max().isoformat()], nice=False),
                 axis=alt.Axis(format="%b %Y", labelColor="#556275", grid=False)),
@@ -789,9 +790,34 @@ def perf_chart(indexed: pd.DataFrame, ticker: str, bench: str, pitch_date: str):
                         legend=alt.Legend(orient="top", title=None, labelColor="#14202e")),
     )
     lines = base.mark_line(strokeWidth=2.2).encode(
+        strokeDash=alt.StrokeDash("Series:N", scale=alt.Scale(domain=names, range=[[1, 0], [1, 0], [5, 3]][: len(names)]),
+                                  legend=None),
         tooltip=[alt.Tooltip("Date:T", format="%b %d, %Y"), "Series:N", alt.Tooltip("Index:Q", format=".1f")])
     hundred = alt.Chart(pd.DataFrame({"y": [100]})).mark_rule(color="#9aa6b5", strokeDash=[4, 4]).encode(y="y:Q")
     return (hundred + lines).properties(height=320)
+
+
+def sector_of(s, anchor) -> tuple[str | None, str]:
+    """The sector ETF this stock's pitch is compared with, and a short note on where it came from."""
+    etf, why = db.sector_etf(s["ticker"], s.get("sector"), anchor.get("portfolio") if anchor else None)
+    if not etf:
+        return None, why
+    note = {"stock": "set for this stock",
+            "portfolio": f"{db.norm_sector(s.get('sector'))} ETF for {anchor.get('portfolio')}",
+            "default": f"{db.norm_sector(s.get('sector'))} ETF"}[why]
+    return etf, note
+
+
+def sector_metrics(cols, perf, etf, note, err=None) -> None:
+    """Two metrics: the sector ETF's return and the stock's return minus it."""
+    if not etf:
+        cols[0].metric("Sector ETF return", "n/a", help=f"No sector ETF: {note}. Set the sector (Company details) or "
+                                                        "this stock's own ETF (Sector ETF), or map the sector in Settings.")
+        return
+    r = perf.get("sector_return")
+    cols[0].metric(f"{etf} return (sector)", fmt_pct(r) if r is not None else "n/a",
+                   help=f"{note}; over the same days" + (f". {err}" if err and r is None else ""))
+    cols[1].metric(f"vs. {etf}", fmt_pct(perf["stock_return"] - r) if r is not None else "n/a")
 
 
 def ended_performance(s, anchor, bench) -> None:
@@ -804,17 +830,20 @@ def ended_performance(s, anchor, bench) -> None:
     if end <= anchor["pitch_date"]:
         st.warning(f"The end date ({end}) is on or before the pitch date ({anchor['pitch_date']}); check the dates.")
         return
-    perf, chart, perr = c_perf(t, bench, anchor["pitch_date"], end)
+    etf, enote = sector_of(s, anchor)
+    perf, chart, perr = c_perf(t, bench, anchor["pitch_date"], end, etf)
     if not perr:
-        c = st.columns(5)
+        c = st.columns(4)
         c[0].metric("Price at pitch date", fmt_price(perf["start_price"]), help=f"Close on {perf['start_date']}")
         c[1].metric("Last price", fmt_price(perf["last_price"]), help=f"Last close on Yahoo, {perf['last_date']}")
         c[2].metric(f"{t} return", fmt_pct(perf["stock_return"]))
-        c[3].metric(f"{bench} return", fmt_pct(perf["bench_return"]), help="Over the same days")
-        c[4].metric(f"vs. {bench}", fmt_pct(perf["excess_return"]))
+        c = st.columns(4)
+        c[0].metric(f"{bench} return (benchmark)", fmt_pct(perf["bench_return"]), help="Over the same days")
+        c[1].metric(f"vs. {bench}", fmt_pct(perf["excess_return"]))
+        sector_metrics(c[2:], perf, etf, enote)
         st.altair_chart(perf_chart(chart, t, bench, anchor["pitch_date"]), width="stretch")
         st.caption(f"Total return from the pitch date ({anchor['pitch_date']}) to the last trading day on Yahoo "
-                   f"({perf['last_date']}); the benchmark over the same days.")
+                   f"({perf['last_date']}); the benchmark and sector ETF over the same days.")
         last_px = s.get("final_price")  # Yahoo's adjusted close isn't the deal price, so only compare a typed one
     else:
         p0, p1 = anchor.get("price_at_pitch"), s.get("final_price")
@@ -826,14 +855,17 @@ def ended_performance(s, anchor, bench) -> None:
             return
         ret = p1 / p0 - 1
         bret, berr = c_period_return(bench, anchor["pitch_date"], end)
-        c = st.columns(5)
+        sret, serr = c_period_return(etf, anchor["pitch_date"], end) if etf else (None, None)
+        c = st.columns(4)
         c[0].metric("Price at pitch", fmt_price(p0), help="From the pitch (Pitch details)")
         c[1].metric("Final price", fmt_price(p1), help=f"{s['listing_status']} on {end}")
         c[2].metric(f"{t} return", fmt_pct(ret))
-        c[3].metric(f"{bench} return", fmt_pct(bret) if bret is not None else "n/a", help="Over the same days")
-        c[4].metric(f"vs. {bench}", fmt_pct(ret - bret) if bret is not None else "n/a")
+        c = st.columns(4)
+        c[0].metric(f"{bench} return (benchmark)", fmt_pct(bret) if bret is not None else "n/a", help="Over the same days")
+        c[1].metric(f"vs. {bench}", fmt_pct(ret - bret) if bret is not None else "n/a")
+        sector_metrics(c[2:], {"stock_return": ret, "sector_return": sret}, etf, enote, serr)
         st.caption(f"Yahoo no longer has {t}'s price history, so this is the price return from the price at pitch to "
-                   f"the final price (dividends not included); {bench} from {anchor['pitch_date']} to {end}."
+                   f"the final price (dividends not included); {bench}{' and ' + etf if etf else ''} from {anchor['pitch_date']} to {end}."
                    + (f" {berr}" if berr else ""))
         last_px = p1
     if anchor["price_target"] and last_px:
@@ -890,6 +922,26 @@ def listing_box(s) -> None:
             st.rerun()
 
 
+def sector_etf_box(s, pitch_rows) -> None:
+    """Editors: compare this stock with a different sector ETF than the Settings map gives (e.g. SMH for a chip maker)."""
+    t = s["ticker"]
+    own = db.stock_sector_etfs().get(t)
+    original = [p for p in pitch_rows if p["kind"] == "pitch"]
+    anchor = original[0] if original else (pitch_rows[0] if pitch_rows else None)
+    mapped, why = db.sector_etf("", s.get("sector"), anchor.get("portfolio") if anchor else None, overrides={})
+    with st.popover("Sector ETF" + (f": {own}" if own else "")):
+        st.caption("Performance is also compared with an ETF for the stock's sector. "
+                   + (f"From the sector map (Settings) this stock gets **{mapped}**. " if mapped else
+                      f"The sector map gives none ({why}). ")
+                   + "Enter a different Yahoo ticker to use for this stock only (e.g. SMH for a chip maker, KRE for a "
+                     "regional bank), or leave it blank to use the map.")
+        v = st.text_input("This stock's sector ETF", own or "", key=f"secetf_{t}", placeholder=mapped or "e.g. XLK")
+        if st.button("Save", type="primary", key=f"secetf_save_{t}"):
+            db.set_stock_sector_etf(t, v)
+            db.log(who(), "set sector ETF", t, v.strip().upper() or f"back to map ({mapped})")
+            st.rerun()
+
+
 def episode(s, pitch_rows):
     t = s["ticker"]
     gone = bool(s.get("listing_status"))
@@ -904,17 +956,20 @@ def episode(s, pitch_rows):
         ended_performance(s, anchor, pfs.get(anchor["portfolio"] or "", "ACWX"))
     elif anchor and anchor["pitch_date"]:
         bench = pfs.get(anchor["portfolio"] or "", "ACWX")
-        perf, chart, perr = c_perf(t, bench, anchor["pitch_date"])
+        etf, enote = sector_of(s, anchor)
+        perf, chart, perr = c_perf(t, bench, anchor["pitch_date"], None, etf)
         if perr:
             st.warning(perr + (". If the stock was acquired, taken private or delisted, an editor can mark it "
                                "**No longer public** at the top of the page." if is_editor() else ""))
         else:
-            c = st.columns(5)
+            c = st.columns(4)
             c[0].metric("Price at pitch date", fmt_price(perf["start_price"]), help=f"Close on {perf['start_date']}")
             c[1].metric("Latest price", fmt_price(perf["last_price"]), help=f"Close on {perf['last_date']}")
             c[2].metric(f"{t} return", fmt_pct(perf["stock_return"]))
-            c[3].metric(f"{bench} return", fmt_pct(perf["bench_return"]))
-            c[4].metric(f"vs. {bench}", fmt_pct(perf["excess_return"]))
+            c = st.columns(4)
+            c[0].metric(f"{bench} return (benchmark)", fmt_pct(perf["bench_return"]))
+            c[1].metric(f"vs. {bench}", fmt_pct(perf["excess_return"]))
+            sector_metrics(c[2:], perf, etf, enote)
             if anchor["price_target"]:
                 upside = anchor["price_target"] / perf["last_price"] - 1
                 st.caption(f"Pitch price target {fmt_price(anchor['price_target'], anchor['price_target_currency'])}: "
@@ -922,7 +977,9 @@ def episode(s, pitch_rows):
             st.altair_chart(perf_chart(chart, t, bench, anchor["pitch_date"]), width="stretch")
             st.caption("Total return using Yahoo adjusted closes, from the first trading day on or after the pitch date "
                        f"({anchor['pitch_date']}). Benchmark: {bench} for the {anchor['portfolio']} "
-                       f"{'competition' if db.is_competition(anchor['portfolio']) else 'portfolio'} (set in Settings).")
+                       f"{'competition' if db.is_competition(anchor['portfolio']) else 'portfolio'} (set in Settings). "
+                       + (f"Sector: {etf} ({enote}; map in Settings, or set this stock's own under **Sector ETF**)."
+                          if etf else f"No sector ETF ({enote})."))
     else:
         st.info("Add a pitch date (Pitch details tab) to see return since the pitch.")
 
@@ -1088,6 +1145,7 @@ def page_stock():
                     st.rerun()
 
             listing_box(s)
+            sector_etf_box(s, all_p)
 
             with st.popover("Change ticker"):
                 st.caption("For a company whose ticker changed (renamed, reclassified, moved exchange). Every pitch, "
@@ -2125,6 +2183,53 @@ def page_prompts():
 
 
 # ================================================================== SETTINGS
+DEFAULT_COL = "Default (all others)"
+
+
+def sector_etf_settings() -> None:
+    st.subheader("Sector ETFs")
+    st.caption("Each pitch is also compared with an ETF for its stock's sector, so you can see how it did against its "
+               "sector as well as its portfolio benchmark. Sectors are Yahoo's 11. A portfolio's column is used for its "
+               "pitches; a blank cell, or a portfolio without a column, uses the default. Defaults: SPDR Select Sector "
+               "ETFs (US large cap); Small Cap uses the Invesco S&P SmallCap 600 sector ETFs (PSCU covers both utilities "
+               "and communication services; no small-cap real estate fund, so it uses XLRE); International uses the "
+               "iShares Global sector ETFs (global, about 60% US: there is no liquid ex-US sector set). A single stock "
+               "can get its own ETF on its page (**Sector ETF**).")
+    emap = db.sector_etf_map()
+    pfs = list(db.portfolios())
+    shown = [DEFAULT_COL] + [p for p in pfs if p in emap] + [p for p in pfs if p not in emap]
+    if not st.toggle("Show all portfolios as columns", key="secetf_all"):
+        shown = [DEFAULT_COL] + [p for p in pfs if p in emap]
+        extra = [p for p in pfs if p not in emap]
+        if extra:
+            st.caption("Using the default: " + ", ".join(extra) + ". Switch on the toggle to give them their own column.")
+    df = pd.DataFrame([{"Sector": sec, **{c: (emap.get("" if c == DEFAULT_COL else c) or {}).get(sec, "") for c in shown}}
+                       for sec in db.SECTORS])
+    ed = st.data_editor(df, hide_index=True, disabled=["Sector"], key="secetf_ed", width="stretch", height=35 * 12 + 3,
+                        column_config={c: st.column_config.TextColumn(c, help="Yahoo ticker; blank = default")
+                                       for c in shown})
+    c1, c2 = st.columns([1, 3])
+    if c1.button("Save sector ETFs", type="primary", key="secetf_save"):
+        new = {k: v for k, v in emap.items() if k not in ("", *shown)}  # keep hidden columns as they are
+        for c in shown:
+            new["" if c == DEFAULT_COL else c] = {r["Sector"]: str(r[c] or "").strip().upper() for _, r in ed.iterrows()}
+        db.set_sector_etf_map(new)
+        db.log(who(), "edited sector ETF map")
+        st.rerun()
+    if c2.button("Reset to the defaults", key="secetf_reset"):
+        db.set_sector_etf_map(db.DEFAULT_SECTOR_ETFS)
+        db.log(who(), "reset sector ETF map")
+        st.rerun()
+    odd = sorted({(r["sector"] or "").strip() for r in db.rows("SELECT sector FROM stocks")
+                  if (r["sector"] or "").strip() and not db.norm_sector(r["sector"])})
+    if odd:
+        st.warning("These sectors in the library aren't one of Yahoo's 11, so those stocks get no sector ETF: "
+                   + ", ".join(odd) + ". Fix the sector on the stock page (Company details) or run Auto-fill.")
+    own = db.stock_sector_etfs()
+    if own:
+        st.caption("Stocks with their own sector ETF: " + ", ".join(f"{k} → {v}" for k, v in sorted(own.items())))
+
+
 def page_settings():
     st.header("Settings")
     st.subheader("Portfolios, competitions and benchmarks")
@@ -2142,6 +2247,7 @@ def page_settings():
             db.add_portfolio(n, bm, "competition" if typ == "Competition" else "fund")
             db.log(who(), f"added/updated {typ.lower()}", None, f"{n} vs {bm}")
             st.rerun()
+    sector_etf_settings()
     st.subheader("AI step")
     st.write("The library calls no AI service and needs no API key. Students make the AI pitch file in their own "
              "chatbot with the prompts on the **AI prompts** page (stored in the `prompts/` folder; edit them there).")
@@ -2214,8 +2320,9 @@ def performance_by_vote(rows: list[dict], key: str) -> None:
         st.info("No dated pitches in this view.")
         return
     bench = db.portfolios()
-    tickers = tuple(sorted({r["ticker"] for r in dated} | {bench[r["portfolio"]] for r in dated
-                                                             if r.get("portfolio") in bench and bench[r["portfolio"]]}))
+    secs = {e for e, _ in perf.sector_etfs(dated).values() if e}
+    tickers = tuple(sorted({r["ticker"] for r in dated} | secs | {bench[r["portfolio"]] for r in dated
+                                                                    if r.get("portfolio") in bench and bench[r["portfolio"]]}))
     with st.spinner(f"Getting prices for {len(tickers)} tickers..."):
         close, err = _miss_ok(_perf_prices, tickers, min(r["pitch_date"] for r in dated))
     if err:
@@ -2234,8 +2341,12 @@ def performance_by_vote(rows: list[dict], key: str) -> None:
                     f"{n['12m avg vs benchmark']:+.1%} ({n['12m pitches']} pitches): the vote "
                     + (f"**picked better by {diff * 100:.1f} percentage points**." if diff > 0
                        else f"**trailed by {-diff * 100:.1f} percentage points**."))
+    if a and n and a["12m avg vs sector"] is not None and n["12m avg vs sector"] is not None:
+        st.markdown(f"Against their **sector ETFs** over the same year: added {a['12m avg vs sector']:+.1%}, "
+                    f"not added {n['12m avg vs sector']:+.1%}.")
     chart = [{"Group": b["Group"], "Measure": m, "Value": b[col]} for b in blend
              for m, col in (("12m avg return", "12m avg return"), ("12m avg vs benchmark", "12m avg vs benchmark"),
+                            ("12m avg vs sector ETF", "12m avg vs sector"),
                             ("Annualized vs benchmark (since pitch)", "Annualized avg vs benchmark"))
              if b[col] is not None]
     if chart:
@@ -2244,13 +2355,17 @@ def performance_by_vote(rows: list[dict], key: str) -> None:
             xOffset=alt.XOffset("Measure:N"),
             y=alt.Y("Value:Q", title=None, axis=alt.Axis(format="%")),
             color=alt.Color("Measure:N", legend=alt.Legend(orient="bottom", title=None, labelLimit=0),
-                            scale=alt.Scale(range=["#003366", "#FFCC00", "#8a9bb0"])),
+                            scale=alt.Scale(domain=["12m avg return", "12m avg vs benchmark", "12m avg vs sector ETF",
+                                                    "Annualized vs benchmark (since pitch)"],
+                                            range=["#003366", "#FFCC00", "#5b8fc7", "#8a9bb0"])),
             tooltip=["Group", "Measure", alt.Tooltip("Value:Q", format=".1%")]).properties(height=280)
         st.altair_chart(ch, width="stretch")
     pct = {c: st.column_config.NumberColumn(format="percent") for c in
            ("12m avg return", "12m avg vs benchmark", "12m beat benchmark", "Since pitch avg return", "Since pitch median",
             "Since pitch avg vs benchmark", "Beat benchmark", "Annualized avg vs benchmark",
-            "Return", "Benchmark return", "Excess", "Annualized", "Annualized excess", "12m return", "12m excess")}
+            "Return", "Benchmark return", "Excess", "Annualized", "Annualized excess", "12m return", "12m excess",
+            "12m avg vs sector", "Since pitch avg vs sector", "Beat sector",
+            "Sector return", "vs sector", "12m vs sector", "Annualized vs sector")}
     st.dataframe(pd.DataFrame(blend), hide_index=True, width="stretch", column_config=pct)
     st.caption("Vote unknown is shown on its own and left out of the comparison. Stocks marked **no longer public** "
                "(acquired, taken private, delisted) are measured from the pitch to their last trading day, the "

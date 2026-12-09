@@ -9,6 +9,8 @@ the same), which is the "blended" number. Because pitches span many years, three
 A stock marked as no longer public (acquired, taken private, delisted) is measured from its pitch to the day it
 stopped trading, and its benchmark over the same days. If Yahoo still has its price history that is used; if not,
 the price at pitch and the final (deal) price entered on the stock page give a price return.
+Each pitch is also compared with its sector ETF (db.sector_etf: the stock's own ETF, else the portfolio's sector
+map, else the default map) over the same days.
 Prices come free from Yahoo Finance in one download for all tickers.
 """
 from __future__ import annotations
@@ -55,19 +57,29 @@ def _manual(r: dict, s: dict) -> float | None:
     return (p1 / p0 - 1) if p0 and p1 else None
 
 
+def sector_etfs(rows: list[dict]) -> dict[int, tuple[str | None, str]]:
+    """Pitch id -> (sector ETF, where it came from), with the map read once."""
+    emap, own = db.sector_etf_map(), db.stock_sector_etfs()
+    return {r["id"]: db.sector_etf(r["ticker"], r.get("sector"), r.get("portfolio"), emap, own) for r in rows}
+
+
 def per_pitch(rows: list[dict], close: pd.DataFrame | None, gone: dict[str, dict] | None = None) -> list[dict]:
     """One line per pitch: returns since pitch, over its first 12 months, and annualized, each also vs. benchmark.
     `gone` = db.not_public(): those stocks are measured only up to the day they stopped trading."""
     bench = db.portfolios()
     gone = db.not_public() if gone is None else gone
+    secs = sector_etfs(rows)
     out = []
     for r in rows:
         g = gone.get(r["ticker"])
+        etf = secs.get(r["id"], (None, ""))[0]
         d = {"Ticker": r["ticker"], "Company": r.get("name") or "", "Pitch date": r.get("pitch_date") or "",
              "Portfolio": r.get("portfolio") or "", "Vote": r["vote"], "Benchmark": bench.get(r.get("portfolio") or "", ""),
              "Status": db.listing_label(g) or "Trading",
              "Return": None, "Benchmark return": None, "Excess": None, "Years": None, "Annualized": None,
-             "Annualized excess": None, "12m return": None, "12m excess": None, "Note": ""}
+             "Annualized excess": None, "12m return": None, "12m excess": None,
+             "Sector ETF": etf or "", "Sector return": None, "vs sector": None, "12m vs sector": None,
+             "Annualized vs sector": None, "Note": ""}
         out.append(d)
         if not r.get("pitch_date"):
             d["Note"] = "no pitch date"
@@ -111,6 +123,14 @@ def per_pitch(rows: list[dict], close: pd.DataFrame | None, gone: dict[str, dict
                     d["Annualized excess"] = d["Annualized"] - ((1 + bret) ** (1 / years) - 1)
         elif not b:
             d["Note"] = "no benchmark (portfolio blank)"
+        scol = close[etf].dropna() if etf and close is not None and etf in close else None
+        if scol is not None and not scol.empty:
+            sret, _ = _ret(scol, start, last)
+            if sret is not None:
+                d["Sector return"] = sret
+                d["vs sector"] = ret - sret
+                if d["Annualized"] is not None:
+                    d["Annualized vs sector"] = d["Annualized"] - ((1 + sret) ** (1 / years) - 1)
         year_end = start + pd.Timedelta(days=365)
         if g and last < year_end and (pd.Timestamp.today() - start).days >= 365:
             # Stopped trading within a year of the pitch: its first-year result is the result to the end date,
@@ -118,6 +138,7 @@ def per_pitch(rows: list[dict], close: pd.DataFrame | None, gone: dict[str, dict
             d["12m return"] = ret
             if d["Excess"] is not None:
                 d["12m excess"] = d["Excess"]
+            d["12m vs sector"] = d["vs sector"]
             d["Note"] = (d["Note"] + "; " if d["Note"] else "") + "12m = pitch to end date"
         elif years >= 1:
             r12, _ = _ret(col, start, year_end) if has_px else (None, None)
@@ -126,6 +147,10 @@ def per_pitch(rows: list[dict], close: pd.DataFrame | None, gone: dict[str, dict
                 b12, _ = _ret(bcol, start, year_end)
                 if b12 is not None:
                     d["12m excess"] = r12 - b12
+            if scol is not None and not scol.empty and r12 is not None:
+                s12, _ = _ret(scol, start, year_end)
+                if s12 is not None:
+                    d["12m vs sector"] = r12 - s12
     return out
 
 
@@ -149,6 +174,8 @@ def blended(lines: list[dict]) -> list[dict]:
         r12 = [x["12m return"] for x in ls if x["12m return"] is not None]
         e12 = [x["12m excess"] for x in ls if x["12m excess"] is not None]
         ann = [x["Annualized excess"] for x in ls if x["Annualized excess"] is not None]
+        sec = [x["vs sector"] for x in ls if x["vs sector"] is not None]
+        s12 = [x["12m vs sector"] for x in ls if x["12m vs sector"] is not None]
         res.append({
             "Group": g, "Pitches": len(ls), "With prices": len(rets),
             "12m avg return": _avg(r12), "12m avg vs benchmark": _avg(e12),
@@ -156,5 +183,7 @@ def blended(lines: list[dict]) -> list[dict]:
             "Since pitch avg return": _avg(rets), "Since pitch median": _med(rets),
             "Since pitch avg vs benchmark": _avg(exc), "Beat benchmark": (sum(1 for x in exc if x > 0) / len(exc)) if exc else None,
             "Annualized avg vs benchmark": _avg(ann),
+            "12m avg vs sector": _avg(s12), "Since pitch avg vs sector": _avg(sec),
+            "Beat sector": (sum(1 for x in sec if x > 0) / len(sec)) if sec else None,
         })
     return res

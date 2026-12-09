@@ -115,6 +115,16 @@ CREATE TABLE IF NOT EXISTS reports (
     summary_json TEXT,
     emailed_to TEXT
 );
+CREATE TABLE IF NOT EXISTS sector_etfs (           -- sector -> sector ETF, per portfolio ('' = default for all)
+    portfolio TEXT NOT NULL DEFAULT '',
+    sector TEXT NOT NULL,
+    etf TEXT NOT NULL,
+    PRIMARY KEY (portfolio, sector)
+);
+CREATE TABLE IF NOT EXISTS stock_sector_etf (       -- per-stock override of the sector ETF
+    ticker TEXT PRIMARY KEY,
+    etf TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
     pitch_id UNINDEXED, ticker, name, sector, industry, summary, items, doctext,
     tokenize = 'porter unicode61'
@@ -175,6 +185,9 @@ def init() -> None:
             c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark) VALUES (?, ?)", (name, bench))
         for name, bench in DEFAULT_COMPETITIONS:
             c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark, type) VALUES (?, ?, 'competition')", (name, bench))
+        if not c.execute("SELECT 1 FROM sector_etfs LIMIT 1").fetchone():  # added Dec 2026; seeded once, then editable
+            c.executemany("INSERT INTO sector_etfs(portfolio, sector, etf) VALUES (?, ?, ?)",
+                          [(pf, sec, etf) for pf, m in DEFAULT_SECTOR_ETFS.items() for sec, etf in m.items()])
 
 
 @contextmanager
@@ -233,6 +246,93 @@ def is_competition(name: str | None) -> bool:
 def add_portfolio(name: str, benchmark: str, kind: str = "fund") -> None:
     execute("INSERT OR REPLACE INTO portfolios(name, benchmark, type) VALUES (?, ?, ?)",
             (name.strip(), benchmark.strip().upper(), "competition" if kind == "competition" else "fund"))
+
+
+# ---------- sector ETFs ----------
+# Each pitch is also compared with an ETF for its stock's sector (Yahoo's 11 sectors). The map is per portfolio, so a
+# small-cap stock is compared with small-cap sector peers and an international one with global sector peers; any
+# portfolio or competition without its own entry uses the default (SPDR Select Sector ETFs, US large cap).
+# A blank cell falls back to the default. Editable in Settings; a stock can also have its own ETF (stock page).
+SECTORS = ["Technology", "Healthcare", "Financial Services", "Industrials", "Consumer Cyclical", "Consumer Defensive",
+           "Energy", "Basic Materials", "Utilities", "Communication Services", "Real Estate"]
+DEFAULT_SECTOR_ETFS = {
+    "": {"Technology": "XLK", "Healthcare": "XLV", "Financial Services": "XLF", "Industrials": "XLI",
+         "Consumer Cyclical": "XLY", "Consumer Defensive": "XLP", "Energy": "XLE", "Basic Materials": "XLB",
+         "Utilities": "XLU", "Communication Services": "XLC", "Real Estate": "XLRE"},
+    # Invesco S&P SmallCap 600 sector ETFs (no small-cap real estate fund: falls back to the default)
+    "Small Cap": {"Technology": "PSCT", "Healthcare": "PSCH", "Financial Services": "PSCF", "Industrials": "PSCI",
+                  "Consumer Cyclical": "PSCD", "Consumer Defensive": "PSCC", "Energy": "PSCE",
+                  "Basic Materials": "PSCM", "Utilities": "PSCU", "Communication Services": "PSCU"},
+    # iShares Global sector ETFs (global incl. the US; there is no free, liquid ex-US sector set)
+    "International": {"Technology": "IXN", "Healthcare": "IXJ", "Financial Services": "IXG", "Industrials": "EXI",
+                      "Consumer Cyclical": "RXI", "Consumer Defensive": "KXI", "Energy": "IXC", "Basic Materials": "MXI",
+                      "Utilities": "JXI", "Communication Services": "IXP", "Real Estate": "REET"},
+}
+# Sector names typed by hand or taken from a write-up (GICS wording) -> Yahoo's sector names
+SECTOR_ALIASES = {"information technology": "Technology", "tech": "Technology", "health care": "Healthcare",
+                  "financials": "Financial Services", "financial": "Financial Services", "finance": "Financial Services",
+                  "consumer discretionary": "Consumer Cyclical", "consumer staples": "Consumer Defensive",
+                  "materials": "Basic Materials", "telecommunication services": "Communication Services",
+                  "telecommunications": "Communication Services", "communication": "Communication Services",
+                  "industrial": "Industrials", "utility": "Utilities", "realestate": "Real Estate"}
+
+
+def norm_sector(sector: str | None) -> str | None:
+    """A sector name in Yahoo's wording, or None if it isn't one of the 11."""
+    x = (sector or "").strip()
+    if not x:
+        return None
+    for s in SECTORS:
+        if s.lower() == x.lower():
+            return s
+    return SECTOR_ALIASES.get(x.lower())
+
+
+def sector_etf_map() -> dict[str, dict[str, str]]:
+    """Portfolio ('' = default) -> sector -> ETF."""
+    out: dict[str, dict[str, str]] = {}
+    for r in rows("SELECT * FROM sector_etfs"):
+        out.setdefault(r["portfolio"], {})[r["sector"]] = r["etf"]
+    return out
+
+
+def set_sector_etf_map(m: dict[str, dict[str, str]]) -> None:
+    """Replace the whole map (blank cells are left out, so they fall back to the default)."""
+    with connect() as c:
+        c.execute("DELETE FROM sector_etfs")
+        c.executemany("INSERT INTO sector_etfs(portfolio, sector, etf) VALUES (?, ?, ?)",
+                      [(pf, sec, etf.strip().upper()) for pf, d in m.items() for sec, etf in d.items()
+                       if etf and etf.strip()])
+
+
+def stock_sector_etfs() -> dict[str, str]:
+    return {r["ticker"]: r["etf"] for r in rows("SELECT * FROM stock_sector_etf")}
+
+
+def set_stock_sector_etf(ticker: str, etf: str | None) -> None:
+    """Give one stock its own sector ETF, or (etf blank) go back to the sector map."""
+    if etf and etf.strip():
+        execute("INSERT OR REPLACE INTO stock_sector_etf(ticker, etf) VALUES (?, ?)", (ticker.upper(), etf.strip().upper()))
+    else:
+        execute("DELETE FROM stock_sector_etf WHERE ticker=?", (ticker.upper(),))
+
+
+def sector_etf(ticker: str, sector: str | None, portfolio: str | None,
+               emap: dict | None = None, overrides: dict | None = None) -> tuple[str | None, str]:
+    """(ETF, where it came from) for a pitch: the stock's own ETF, else its portfolio's map, else the default map.
+    Where-from is 'stock', 'portfolio', 'default', or why there is none ('no sector', 'sector not mapped')."""
+    overrides = stock_sector_etfs() if overrides is None else overrides
+    if overrides.get((ticker or "").upper()):
+        return overrides[ticker.upper()], "stock"
+    sec = norm_sector(sector)
+    if not sec:
+        return None, ("no sector" if not (sector or "").strip() else f"sector '{sector}' not mapped")
+    emap = sector_etf_map() if emap is None else emap
+    if (emap.get(portfolio or "") or {}).get(sec) and portfolio:
+        return emap[portfolio][sec], "portfolio"
+    if (emap.get("") or {}).get(sec):
+        return emap[""][sec], "default"
+    return None, f"no ETF set for {sec}"
 
 
 # ---------- stocks ----------
@@ -497,6 +597,7 @@ def delete_pitches(pitch_ids: list[int], drop_empty_stocks: bool = True) -> list
         with connect() as c:
             for t in sorted(tickers):
                 if not c.execute("SELECT 1 FROM pitches WHERE ticker=? LIMIT 1", (t,)).fetchone():
+                    c.execute("DELETE FROM stock_sector_etf WHERE ticker=?", (t,))
                     c.execute("DELETE FROM stocks WHERE ticker=?", (t,))
                     gone.append(t)
     return gone
@@ -700,6 +801,8 @@ def rename_ticker(old: str, new: str) -> str:
         for table in ("pitches", "items", "kpis", "comps", "audit"):
             c.execute(f"UPDATE {table} SET ticker=? WHERE ticker=?", (new, old))
         c.execute("UPDATE comps SET peer_ticker=? WHERE peer_ticker=?", (new, old))
+        c.execute("UPDATE OR IGNORE stock_sector_etf SET ticker=? WHERE ticker=?", (new, old))
+        c.execute("DELETE FROM stock_sector_etf WHERE ticker=?", (old,))
         c.execute("DELETE FROM stocks WHERE ticker=?", (old,))
     reindex_ticker(new)
     return "merged" if merged else "renamed"

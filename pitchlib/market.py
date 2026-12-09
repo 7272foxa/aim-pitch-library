@@ -222,17 +222,22 @@ def quick(ticker: str) -> dict:
 
 
 # ---------------------------------------------------------------- performance since pitch date
-def performance(ticker: str, benchmark: str, since: str, until: str | None = None
+def performance(ticker: str, benchmark: str, since: str, until: str | None = None, sector_etf: str | None = None
                 ) -> tuple[dict | None, pd.DataFrame | None, str | None]:
     """Total return (adjusted close) of ticker and benchmark from the pitch date to today, or to `until` (the day a
-    stock stopped trading)."""
+    stock stopped trading). With sector_etf, that ETF is measured over the same days too (sector_return,
+    vs_sector); if Yahoo has no prices for it those are None and the rest still works."""
     try:
         start = pd.Timestamp(since)
         end = pd.Timestamp(until) if until else None
     except Exception:  # noqa: BLE001
         return None, None, f"Bad date '{since}' / '{until}'"
+    sector_etf = (sector_etf or "").upper() or None
+    if sector_etf == ticker:  # an ETF page compared with itself says nothing
+        sector_etf = None
+    want = list(dict.fromkeys([ticker, benchmark] + ([sector_etf] if sector_etf else [])))
     try:
-        raw = _yf().download([ticker, benchmark], start=(start - pd.Timedelta(days=7)).date(),
+        raw = _yf().download(want, start=(start - pd.Timedelta(days=7)).date(),
                              end=(end + pd.Timedelta(days=1)).date() if end is not None else None,
                              progress=False, auto_adjust=True)
         close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]]
@@ -250,7 +255,14 @@ def performance(ticker: str, benchmark: str, since: str, until: str | None = Non
     last = close.iloc[-1]
     stock_ret = last[ticker] / base[ticker] - 1
     bench_ret = last[benchmark] / base[benchmark] - 1
-    indexed = (after / base * 100).rename(columns={ticker: ticker, benchmark: f"{benchmark} (benchmark)"})
+    sec_ret = None
+    has_sec = bool(sector_etf) and sector_etf in after and pd.notna(base.get(sector_etf)) and pd.notna(last.get(sector_etf))
+    if has_sec:
+        sec_ret = float(last[sector_etf] / base[sector_etf] - 1)
+    extra = has_sec and sector_etf != benchmark
+    cols = [ticker, benchmark] + ([sector_etf] if extra else [])
+    indexed = (after[cols] / base[cols] * 100).rename(
+        columns={benchmark: f"{benchmark} (benchmark)", **({sector_etf: f"{sector_etf} (sector)"} if extra else {})})
     return {
         "start_date": after.index[0].date().isoformat(),
         "start_price": float(base[ticker]),
@@ -259,6 +271,9 @@ def performance(ticker: str, benchmark: str, since: str, until: str | None = Non
         "stock_return": float(stock_ret),
         "bench_return": float(bench_ret),
         "excess_return": float(stock_ret - bench_ret),
+        "sector_etf": sector_etf,
+        "sector_return": sec_ret,
+        "vs_sector": float(stock_ret) - sec_ret if sec_ret is not None else None,
     }, indexed, None
 
 
