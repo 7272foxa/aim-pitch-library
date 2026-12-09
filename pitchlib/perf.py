@@ -6,6 +6,9 @@ the same), which is the "blended" number. Because pitches span many years, three
 - since pitch: raw return to today (old pitches weigh heavily),
 - first 12 months: only pitches at least a year old, each measured over the year after its pitch (fairest comparison),
 - annualized: return per year since pitch, so a 2016 pitch and a 2025 pitch are on the same scale.
+A stock marked as no longer public (acquired, taken private, delisted) is measured from its pitch to the day it
+stopped trading, and its benchmark over the same days. If Yahoo still has its price history that is used; if not,
+the price at pitch and the final (deal) price entered on the stock page give a price return.
 Prices come free from Yahoo Finance in one download for all tickers.
 """
 from __future__ import annotations
@@ -46,35 +49,61 @@ def _ret(col: pd.Series, start: pd.Timestamp, end: pd.Timestamp | None = None) -
     return float(upto.iloc[-1] / base - 1), upto.index[-1]
 
 
-def per_pitch(rows: list[dict], close: pd.DataFrame | None) -> list[dict]:
-    """One line per pitch: returns since pitch, over its first 12 months, and annualized, each also vs. benchmark."""
+def _manual(r: dict, s: dict) -> float | None:
+    """Price return from the pitch's price at pitch to the final (deal) price, when both are known."""
+    p0, p1 = r.get("price_at_pitch"), s.get("final_price")
+    return (p1 / p0 - 1) if p0 and p1 else None
+
+
+def per_pitch(rows: list[dict], close: pd.DataFrame | None, gone: dict[str, dict] | None = None) -> list[dict]:
+    """One line per pitch: returns since pitch, over its first 12 months, and annualized, each also vs. benchmark.
+    `gone` = db.not_public(): those stocks are measured only up to the day they stopped trading."""
     bench = db.portfolios()
+    gone = db.not_public() if gone is None else gone
     out = []
     for r in rows:
+        g = gone.get(r["ticker"])
         d = {"Ticker": r["ticker"], "Company": r.get("name") or "", "Pitch date": r.get("pitch_date") or "",
              "Portfolio": r.get("portfolio") or "", "Vote": r["vote"], "Benchmark": bench.get(r.get("portfolio") or "", ""),
+             "Status": db.listing_label(g) or "Trading",
              "Return": None, "Benchmark return": None, "Excess": None, "Years": None, "Annualized": None,
              "Annualized excess": None, "12m return": None, "12m excess": None, "Note": ""}
         out.append(d)
         if not r.get("pitch_date"):
             d["Note"] = "no pitch date"
             continue
-        if close is None or r["ticker"] not in close or close[r["ticker"]].dropna().empty:
-            d["Note"] = "no price data (delisted or renamed?)"
-            continue
         start = pd.Timestamp(r["pitch_date"])
-        ret, last = _ret(close[r["ticker"]], start)
-        if ret is None:
-            d["Note"] = "no prices after the pitch date"
+        stop = pd.Timestamp(g["listing_date"]) if g and g.get("listing_date") else None
+        if g and stop is not None and stop <= start:
+            d["Note"] = "stopped trading before the pitch date (check the dates)"
             continue
-        first = close[r["ticker"]][close.index >= start].dropna().index[0]
+        b = d["Benchmark"]
+        has_px = close is not None and r["ticker"] in close and not close[r["ticker"]].dropna().empty
+        if has_px:
+            col = close[r["ticker"]].dropna()
+            if g:  # don't carry a delisted stock's last price forward to today
+                col = col[col.index <= (stop if stop is not None else col.index[-1])]
+            ret, last = _ret(col, start)
+            if ret is None:
+                d["Note"] = "no prices after the pitch date"
+                continue
+            first = col[col.index >= start].index[0]
+            if g and stop is not None and (stop - last).days > 10:
+                d["Note"] = f"Yahoo prices end {last.date()}, before the {stop.date()} end date"
+        elif g and stop is not None and _manual(r, g) is not None:
+            ret, first, last = _manual(r, g), start, stop
+            d["Note"] = "price at pitch to final price (no dividends)"
+        else:
+            d["Note"] = ("no longer public: add the end date, final price and price at pitch to measure it" if g
+                         else "no price data (delisted or renamed? mark it on the stock page)")
+            continue
         years = max((last - first).days / 365.25, 0)
         d.update({"Return": ret, "Years": round(years, 1)})
         if years >= 0.25:
             d["Annualized"] = (1 + ret) ** (1 / years) - 1
-        b = d["Benchmark"]
-        if b and b in close:
-            bret, _ = _ret(close[b], start, last)
+        bcol = close[b].dropna() if b and close is not None and b in close else None
+        if bcol is not None:
+            bret, _ = _ret(bcol, start, last)
             if bret is not None:
                 d["Benchmark return"] = bret
                 d["Excess"] = ret - bret
@@ -82,12 +111,19 @@ def per_pitch(rows: list[dict], close: pd.DataFrame | None) -> list[dict]:
                     d["Annualized excess"] = d["Annualized"] - ((1 + bret) ** (1 / years) - 1)
         elif not b:
             d["Note"] = "no benchmark (portfolio blank)"
-        if years >= 1:
-            end = start + pd.Timedelta(days=365)
-            r12, _ = _ret(close[r["ticker"]], start, end)
+        year_end = start + pd.Timedelta(days=365)
+        if g and last < year_end and (pd.Timestamp.today() - start).days >= 365:
+            # Stopped trading within a year of the pitch: its first-year result is the result to the end date,
+            # compared with the benchmark over the same days.
+            d["12m return"] = ret
+            if d["Excess"] is not None:
+                d["12m excess"] = d["Excess"]
+            d["Note"] = (d["Note"] + "; " if d["Note"] else "") + "12m = pitch to end date"
+        elif years >= 1:
+            r12, _ = _ret(col, start, year_end) if has_px else (None, None)
             d["12m return"] = r12
-            if b and b in close and r12 is not None:
-                b12, _ = _ret(close[b], start, end)
+            if bcol is not None and r12 is not None:
+                b12, _ = _ret(bcol, start, year_end)
                 if b12 is not None:
                     d["12m excess"] = r12 - b12
     return out

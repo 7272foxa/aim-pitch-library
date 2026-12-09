@@ -142,8 +142,8 @@ def _info(t):
 
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
-def _perf(t, b, since):
-    r = market.performance(t, b, since)
+def _perf(t, b, since, until=None):
+    r = market.performance(t, b, since, until)
     return _check(r, not r[-1] and r[0] is not None)
 
 
@@ -173,11 +173,20 @@ def _logo(t, website):
 
 def c_lookup(t): return _miss_ok(_lookup, t)  # noqa: E704
 def c_info(t): return _miss_ok(_info, t)  # noqa: E704
-def c_perf(t, b, since): return _miss_ok(_perf, t, b, since)  # noqa: E704
+def c_perf(t, b, since, until=None): return _miss_ok(_perf, t, b, since, until)  # noqa: E704
 def c_results(t): return _miss_ok(_results, t)  # noqa: E704
 def c_measure(t, key): return _miss_ok(_measure, t, key)  # noqa: E704
 def c_quick(t): return _miss_ok(_quick, t)  # noqa: E704
 def c_logo(t, website): return _miss_ok(_logo, t, website)  # noqa: E704
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=1000)
+def _period_return(t, since, until):
+    r = market.period_return(t, since, until)
+    return _check(r, r[0] is not None)
+
+
+def c_period_return(t, since, until): return _miss_ok(_period_return, t, since, until)  # noqa: E704
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -199,9 +208,10 @@ def c_peers(industry_key, t):
 if "page" not in st.session_state:
     qp = st.query_params
     st.session_state.page = "Stock page" if qp.get("ticker") else "Search"
+    if qp.get("ticker"):  # a shared link to a stock page opens that stock
+        st.session_state.ticker = qp.get("ticker").upper()
 if st.session_state.page not in PAGES:
     st.session_state.page = "Search"
-    st.session_state.ticker = (qp.get("ticker") or "").upper()
 if "nav" not in st.session_state:
     st.session_state.nav = st.session_state.page
 
@@ -407,6 +417,7 @@ def page_search():
         res = dated + [r for r in res if not r["pitch_date"]]  # unknown dates last either way
     elif sort.startswith("Ticker"):
         res = sorted(res, key=lambda r: ((r["ticker"] or "").upper(), r["pitch_date"] or ""), reverse="Z to A" in sort)
+    gone = db.not_public()
     pthemes: dict[int, list[str]] = {}
     for r_ in db.rows("SELECT pitch_id, themes FROM items WHERE type='driver' AND themes IS NOT NULL AND themes != ''"):
         pthemes.setdefault(r_["pitch_id"], [])
@@ -422,6 +433,7 @@ def page_search():
                                           "" if r["portfolio"] in comps else ui.added_chip(r["added"], r["kind"]),
                                           ui.chip(f"Pitched {n_orig[r['ticker']]}×", "warn")
                                           if n_orig.get(r["ticker"], 0) > 1 else "",
+                                          ui.chip(db.listing_label(gone[r["ticker"]]), "bad") if r["ticker"] in gone else "",
                                           f'<span class="aim-chip bad" title="Missing: {ui.esc(", ".join(blanks[r["ticker"]]))}">'
                                           f'⚠ Missing {len(blanks[r["ticker"]])}</span>' if r["ticker"] in blanks else ""]))
             meta = [f"<span>{ui.esc(r['pitch_date'] or 'date unknown')}</span>"]
@@ -674,8 +686,10 @@ def pitch_details(p, s):
             a, b = st.columns(2)
             date = a.text_input("Pitch date (YYYY-MM-DD)", p["pitch_date"] or "")
             rec = b.text_input("Recommendation", p["recommendation"] or "")
-            a, b, c_ = st.columns(3)
+            a, a2, b, c_ = st.columns(4)
             pt = a.text_input("Price target", "" if p["price_target"] is None else str(p["price_target"]))
+            pap = a2.text_input("Price at pitch", "" if p["price_at_pitch"] is None else str(p["price_at_pitch"]),
+                                help="Share price when pitched. Used to measure stocks that no longer trade.")
             ccy = b.text_input("Currency", p["price_target_currency"] or "")
             added = c_.selectbox("Added", ["Yes", "No", "Unknown"],
                                  index=["Yes", "No"].index(p["added"]) if p["added"] in ("Yes", "No") else 2,
@@ -689,12 +703,14 @@ def pitch_details(p, s):
             if st.form_submit_button("Save"):
                 try:
                     ptv = float(pt.replace(",", "")) if pt.strip() else None
+                    papv = float(pap.replace(",", "")) if pap.strip() else None
                     if date.strip():
                         dt.date.fromisoformat(date.strip())
                 except ValueError:
-                    st.error("Price target must be a number and the date must be YYYY-MM-DD.")
+                    st.error("Prices must be numbers and the date must be YYYY-MM-DD.")
                 else:
                     db.update_pitch(p["id"], pitch_date=date.strip() or None, recommendation=rec or None, price_target=ptv,
+                                    price_at_pitch=papv,
                                     price_target_currency=ccy or None, added=added or None, portfolio=pf,
                                     analysts=an or None, exec_summary=summ or None, notes=notes or None)
                     db.log(who(), "edited pitch details", p["ticker"], f"{p['kind']} {date.strip()}")
@@ -777,20 +793,120 @@ def perf_chart(indexed: pd.DataFrame, ticker: str, bench: str, pitch_date: str):
     return (hundred + lines).properties(height=320)
 
 
+def ended_performance(s, anchor, bench) -> None:
+    """Performance of a stock that no longer trades: pitch date to the day it stopped trading. Uses Yahoo's price
+    history when Yahoo still has it, else the price at pitch and the final (deal) price."""
+    t, end = s["ticker"], s.get("listing_date")
+    if not end:
+        st.info("Add the date it stopped trading (**No longer public** above) to measure the pitch up to that day.")
+        return
+    if end <= anchor["pitch_date"]:
+        st.warning(f"The end date ({end}) is on or before the pitch date ({anchor['pitch_date']}); check the dates.")
+        return
+    perf, chart, perr = c_perf(t, bench, anchor["pitch_date"], end)
+    if not perr:
+        c = st.columns(5)
+        c[0].metric("Price at pitch date", fmt_price(perf["start_price"]), help=f"Close on {perf['start_date']}")
+        c[1].metric("Last price", fmt_price(perf["last_price"]), help=f"Last close on Yahoo, {perf['last_date']}")
+        c[2].metric(f"{t} return", fmt_pct(perf["stock_return"]))
+        c[3].metric(f"{bench} return", fmt_pct(perf["bench_return"]), help="Over the same days")
+        c[4].metric(f"vs. {bench}", fmt_pct(perf["excess_return"]))
+        st.altair_chart(perf_chart(chart, t, bench, anchor["pitch_date"]), width="stretch")
+        st.caption(f"Total return from the pitch date ({anchor['pitch_date']}) to the last trading day on Yahoo "
+                   f"({perf['last_date']}); the benchmark over the same days.")
+        last_px = s.get("final_price")  # Yahoo's adjusted close isn't the deal price, so only compare a typed one
+    else:
+        p0, p1 = anchor.get("price_at_pitch"), s.get("final_price")
+        if not (p0 and p1):
+            st.info(f"Yahoo no longer has {t}'s price history. To measure this pitch, add the **final price** "
+                    "(deal price per share or last trade) under **No longer public** above, and the **price at pitch** "
+                    "under Pitch details → *Correct the pitch details by hand*."
+                    + ("" if p0 else " The price at pitch is blank.") + ("" if p1 else " The final price is blank."))
+            return
+        ret = p1 / p0 - 1
+        bret, berr = c_period_return(bench, anchor["pitch_date"], end)
+        c = st.columns(5)
+        c[0].metric("Price at pitch", fmt_price(p0), help="From the pitch (Pitch details)")
+        c[1].metric("Final price", fmt_price(p1), help=f"{s['listing_status']} on {end}")
+        c[2].metric(f"{t} return", fmt_pct(ret))
+        c[3].metric(f"{bench} return", fmt_pct(bret) if bret is not None else "n/a", help="Over the same days")
+        c[4].metric(f"vs. {bench}", fmt_pct(ret - bret) if bret is not None else "n/a")
+        st.caption(f"Yahoo no longer has {t}'s price history, so this is the price return from the price at pitch to "
+                   f"the final price (dividends not included); {bench} from {anchor['pitch_date']} to {end}."
+                   + (f" {berr}" if berr else ""))
+        last_px = p1
+    if anchor["price_target"] and last_px:
+        st.caption(f"Pitch price target {fmt_price(anchor['price_target'], anchor['price_target_currency'])}: the final "
+                   f"price was {fmt_pct(last_px / anchor['price_target'] - 1)} from it.")
+
+
+def listing_banner(s) -> None:
+    if not s.get("listing_status"):
+        return
+    bits = [f"**No longer public: {s['listing_status'].lower()}**" + (f" on {s['listing_date']}" if s.get("listing_date") else "")]
+    if s.get("final_price"):
+        bits.append(f"final price {fmt_price(s['final_price'], s.get('currency'))}")
+    note = (s.get("listing_note") or "").strip()
+    if note and note[-1] not in ".!?":
+        note += "."
+    st.info(", ".join(bits) + "." + (f" {note}" if note else "")
+            + " Live Yahoo numbers are skipped; performance runs to the end date.", icon=":material/do_not_disturb_on:")
+
+
+def listing_box(s) -> None:
+    """Editors: mark the stock as no longer public, edit the details, or mark it public again."""
+    t = s["ticker"]
+    with st.popover("No longer public" + (" ✓" if s.get("listing_status") else "")):
+        st.caption("For a stock that stopped trading: acquired, taken private, merged, delisted or bankrupt. Its "
+                   "pitches stay in the library. The app stops asking Yahoo for live numbers and measures performance "
+                   "from the pitch to the end date.")
+        reasons = db.LISTING_REASONS
+        why = st.selectbox("What happened", reasons, key=f"ls_why_{t}",
+                           index=reasons.index(s["listing_status"]) if s.get("listing_status") in reasons else 0)
+        a, b = st.columns(2)
+        end = a.text_input("Last trading day (YYYY-MM-DD)", s.get("listing_date") or "", key=f"ls_date_{t}",
+                           help="Deal close or delisting date.")
+        fp = b.text_input("Final price per share", "" if s.get("final_price") is None else f"{s['final_price']:g}",
+                          key=f"ls_px_{t}", help="Deal price (cash per share) or last trade. Used when Yahoo no "
+                                                 "longer has the price history.")
+        note = st.text_input("Note", s.get("listing_note") or "", key=f"ls_note_{t}",
+                             placeholder="e.g. Acquired by Microsoft for $95 cash per share")
+        c1, c2 = st.columns(2)
+        if c1.button("Save", type="primary", key=f"ls_save_{t}"):
+            try:
+                fpv = float(fp.replace(",", "").replace("$", "")) if fp.strip() else None
+                if end.strip():
+                    dt.date.fromisoformat(end.strip())
+            except ValueError:
+                st.error("The date must be YYYY-MM-DD and the price a number.")
+            else:
+                db.set_listing(t, why, end.strip() or None, fpv, note.strip() or None)
+                db.log(who(), "marked no longer public", t, " ".join(filter(None, [why, end.strip(), fp.strip()])))
+                st.rerun()
+        if s.get("listing_status") and c2.button("Still trading (undo)", key=f"ls_undo_{t}"):
+            db.set_listing(t, None)
+            db.log(who(), "marked public again", t)
+            st.rerun()
+
+
 def episode(s, pitch_rows):
     t = s["ticker"]
-    info, ierr = c_info(t)
+    gone = bool(s.get("listing_status"))
+    info, ierr = ({}, None) if gone else c_info(t)
     if ierr:
         st.warning(ierr)
     original = [p for p in pitch_rows if p["kind"] == "pitch"]
     anchor = original[0] if original else (pitch_rows[0] if pitch_rows else None)
-    st.subheader("Performance since the pitch")
+    st.subheader("Performance from the pitch" + (" to the end date" if gone else ""))
     pfs = db.portfolios()
-    if anchor and anchor["pitch_date"]:
+    if anchor and anchor["pitch_date"] and gone:
+        ended_performance(s, anchor, pfs.get(anchor["portfolio"] or "", "ACWX"))
+    elif anchor and anchor["pitch_date"]:
         bench = pfs.get(anchor["portfolio"] or "", "ACWX")
         perf, chart, perr = c_perf(t, bench, anchor["pitch_date"])
         if perr:
-            st.warning(perr)
+            st.warning(perr + (". If the stock was acquired, taken private or delisted, an editor can mark it "
+                               "**No longer public** at the top of the page." if is_editor() else ""))
         else:
             c = st.columns(5)
             c[0].metric("Price at pitch date", fmt_price(perf["start_price"]), help=f"Close on {perf['start_date']}")
@@ -808,6 +924,17 @@ def episode(s, pitch_rows):
                        f"{'competition' if db.is_competition(anchor['portfolio']) else 'portfolio'} (set in Settings).")
     else:
         st.info("Add a pitch date (Pitch details tab) to see return since the pitch.")
+
+    if gone:
+        st.caption("Key numbers, quarterly results, live KPI values and news aren't shown: the stock no longer trades.")
+        kpis = db.rows("SELECT k.*, i.type, i.title AS item_title FROM kpis k JOIN items i ON i.id=k.item_id "
+                       "WHERE k.ticker=? ORDER BY i.type, i.id", (t,))
+        if kpis:
+            st.subheader("Thesis KPIs")
+            st.dataframe(pd.DataFrame([{"For": f"{'Driver' if k['type'] == 'driver' else 'Risk'}: {k['item_title']}",
+                                        "KPI": k["name"], "Good if": k["good_direction"], "Source": k["data_source"]}
+                                       for k in kpis]), hide_index=True, width="stretch")
+        return
 
     st.subheader("Key numbers now")
     if info:
@@ -917,8 +1044,9 @@ def page_stock():
         ui.added_chip(latest["added"], latest["kind"]) if latest and not db.is_competition(latest["portfolio"]) else "",
         ui.chip(f"{len(originals)} pitch{'es' if len(originals) != 1 else ''}", "accent"),
         ui.chip(f"{len(revisits)} revisit{'s' if len(revisits) != 1 else ''}", "warn") if revisits else "",
+        ui.chip(db.listing_label(s), "bad") if s.get("listing_status") else "",
     ]))
-    if not s.get("website"):
+    if not s.get("website") and not s.get("listing_status"):
         _inf, _ = c_info(t)
         if _inf.get("website"):
             db.set_website(t, _inf["website"])
@@ -928,6 +1056,7 @@ def page_stock():
                 f'<h1 style="margin:2px 0 6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">'
                 f'{ui.esc(s["name"] or t)} <span class="aim-tk" style="font-size:18px;color:var(--muted)">{ui.esc(t)}</span></h1></div></div>'
                 f'<div class="aim-chips" style="margin-bottom:12px">{chips}</div>', unsafe_allow_html=True)
+    listing_banner(s)
     _miss = db.gaps().get(t)
     if _miss:
         st.warning("**Missing information:** " + ", ".join(_miss) + "."
@@ -948,6 +1077,9 @@ def page_stock():
                 db.reindex_ticker(t)
                 db.log(who(), "edited company details", t, ", ".join(x for x in (nm, sc, ind, web) if x.strip()))
                 st.rerun()
+
+    if is_editor():
+        listing_box(s)
 
     if is_editor():
         with st.popover("Change ticker"):
@@ -1458,16 +1590,17 @@ def page_library():
     if not stocks:
         st.info("Empty. Upload a pitch first.")
         return
-    names = (["Stocks", "Bulk edit pitches", "Auto-fill missing info", "Possible duplicates", "Import AI files"]
-             if is_editor() else ["Stocks"])
+    names = (["Stocks", "Bulk edit pitches", "Auto-fill missing info", "Possible duplicates", "No longer public",
+              "Import AI files"] if is_editor() else ["Stocks"])
     tabs = st.tabs(names)
     with tabs[0]:
         blanks = db.gaps()
         df = pd.DataFrame(stocks)[["ticker", "name", "sector", "industry", "portfolios", "n_original", "n_pitches", "last_date"]]
         df["n_original"] = df["n_original"].fillna(0).astype(int)
         df["missing"] = [", ".join(blanks.get(t_, [])) for t_ in df["ticker"]]
+        df["status"] = [db.listing_label(s_) or "Trading" for s_ in stocks]
         df.columns = ["Ticker", "Company", "Sector", "Industry", "Portfolio(s)", "Times pitched", "Pitches + revisits",
-                      "Latest date", "Missing information"]
+                      "Latest date", "Missing information", "Status"]
         pdates = db.rows("SELECT ticker, pitch_date FROM pitches")
         f1, f2 = st.columns([1.4, 2])
         lterms = f1.multiselect("Pitched in", trends.term_options([r_["pitch_date"] for r_ in pdates]), key="lib_terms",
@@ -1503,6 +1636,8 @@ def page_library():
     with tabs[3]:
         duplicates_tab()
     with tabs[4]:
+        not_public_tab()
+    with tabs[5]:
         st.caption("Each file is matched to its pitch or revisit by ticker, type and date.")
         many = st.file_uploader("AI pitch files", type=["json", "txt"], accept_multiple_files=True, key="lib_ai")
         if st.button("Import them", disabled=not many):
@@ -1612,6 +1747,82 @@ def bulk_edit():
             db.log(who(), "bulk edit", None, f"{field} = {val} on {len(sel)} pitch(es)")
         st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
         st.success(f"Set {field} to {val} on {len(sel)} pitch(es).")
+        st.rerun()
+
+
+def not_public_tab():
+    """Stocks that stopped trading: the list (editable), and a check for library stocks Yahoo has no recent price for."""
+    st.caption("Stocks that were acquired, taken private, merged, delisted or went bankrupt. They keep their pitches; "
+               "the app skips live Yahoo numbers for them and measures performance from the pitch to the last trading "
+               "day. If Yahoo no longer has the price history, the **final price** (deal price per share) and the "
+               "pitch's price at pitch are used.")
+    if st.session_state.get("np_msg"):
+        st.success(st.session_state.pop("np_msg"))
+    gone = db.not_public()
+    every = {x["ticker"]: x for x in db.all_stocks()}
+    st.subheader(f"Marked ({len(gone)})")
+    if gone:
+        orig = pd.DataFrame([{"Ticker": t, "Company": g["name"] or "", "What happened": g["listing_status"],
+                              "Last trading day": g["listing_date"] or "", "Final price": g["final_price"],
+                              "Note": g["listing_note"] or "", "Still trading (remove)": False} for t, g in sorted(gone.items())])
+        ed = st.data_editor(orig, hide_index=True, width="stretch", key=f"np_tbl_{st.session_state.get('np_ver', 0)}",
+                            disabled=["Ticker", "Company"], column_config={
+                                "What happened": st.column_config.SelectboxColumn(options=db.LISTING_REASONS, required=True),
+                                "Final price": st.column_config.NumberColumn(format="%.2f"),
+                                "Last trading day": st.column_config.TextColumn(help="YYYY-MM-DD")})
+        if st.button("Save changes", key="np_save"):
+            bad = [r["Ticker"] for _, r in ed.iterrows() if r["Last trading day"] and not _is_date(str(r["Last trading day"]))]
+            if bad:
+                st.error("Last trading day must be YYYY-MM-DD: " + ", ".join(bad))
+            else:
+                n = 0
+                with db.deferred_push():
+                    for (_, o), (_, r) in zip(orig.iterrows(), ed.iterrows()):
+                        if r["Still trading (remove)"]:
+                            db.set_listing(r["Ticker"], None)
+                            db.log(who(), "marked public again", r["Ticker"])
+                            n += 1
+                        elif not o.equals(r):
+                            fp = None if pd.isna(r["Final price"]) else float(r["Final price"])
+                            db.set_listing(r["Ticker"], r["What happened"], str(r["Last trading day"]).strip() or None,
+                                           fp, str(r["Note"]).strip() or None)
+                            db.log(who(), "edited no-longer-public details", r["Ticker"])
+                            n += 1
+                st.session_state.np_ver = st.session_state.get("np_ver", 0) + 1
+                st.session_state.np_msg = f"Saved {n} change(s)."
+                st.rerun()
+    else:
+        st.caption("None yet.")
+
+    st.subheader("Mark more")
+    st.caption("Pick the stocks, or let the app find library stocks that Yahoo has no price for in the last three "
+               "weeks (one download for all of them, about 10 to 30 seconds). Then add each one's date and final "
+               "price in the table above or on its stock page.")
+    if st.button("Find stocks Yahoo can't price", key="np_find"):
+        with st.spinner(f"Checking {len(every) - len(gone)} stocks..."):
+            miss, err = market.not_trading([t for t in every if t not in gone])
+        if err:
+            st.warning(err)
+        else:
+            st.session_state.np_suggest = miss
+            if not miss:
+                st.success("Every stock in the library has a recent price on Yahoo.")
+    sugg = [t for t in st.session_state.get("np_suggest", []) if t in every and t not in gone]
+    if sugg:
+        st.warning(f"No recent Yahoo price for {len(sugg)} stock(s): " + ", ".join(sugg) + ". Some may only need a "
+                   "new ticker (renamed or moved exchange): use **Change ticker** on the stock page for those.")
+    opts = [t for t in every if t not in gone]
+    a, b = st.columns([3, 1.2])
+    pick = a.multiselect("Stocks", opts, default=sugg, key=f"np_pick_{len(sugg)}",
+                         format_func=lambda t: f"{t} · {every[t]['name'] or ''}")
+    why = b.selectbox("What happened", db.LISTING_REASONS, key="np_why")
+    if st.button(f"Mark {len(pick)} as no longer public", type="primary", disabled=not pick, key="np_mark"):
+        with db.deferred_push():
+            for t in pick:
+                db.set_listing(t, why)
+            db.log(who(), "marked no longer public", None, f"{why}: {', '.join(pick)}")
+        st.session_state.np_suggest = [t for t in sugg if t not in pick]
+        st.session_state.np_msg = f"Marked {len(pick)} stock(s). Add their last trading day and final price above."
         st.rerun()
 
 
@@ -1955,8 +2166,14 @@ def performance_by_vote(rows: list[dict], key: str) -> None:
             "Since pitch avg vs benchmark", "Beat benchmark", "Annualized avg vs benchmark",
             "Return", "Benchmark return", "Excess", "Annualized", "Annualized excess", "12m return", "12m excess")}
     st.dataframe(pd.DataFrame(blend), hide_index=True, width="stretch", column_config=pct)
-    st.caption("Vote unknown is shown on its own and left out of the comparison. Pitches without a date, a portfolio "
-               "benchmark or price data (e.g. delisted stocks) are left out of the averages they can't be measured for.")
+    st.caption("Vote unknown is shown on its own and left out of the comparison. Stocks marked **no longer public** "
+               "(acquired, taken private, delisted) are measured from the pitch to their last trading day, the "
+               "benchmark over the same days. Pitches without a date, a portfolio benchmark or price data are left out "
+               "of the averages they can't be measured for; the Note column in *Each pitch* says why.")
+    _unpriced = sorted({x["Ticker"] for x in lines if x["Note"].startswith("no price data")})
+    if _unpriced:
+        st.caption(f"No Yahoo prices for {len(_unpriced)} stock(s): {', '.join(_unpriced)}. If they were acquired or "
+                   "delisted, mark them under Library → No longer public so they can be measured to their end date.")
     with st.expander("Each pitch"):
         st.dataframe(pd.DataFrame(lines), hide_index=True, width="stretch", column_config=pct)
 
@@ -2088,7 +2305,8 @@ def page_report():
     ui.page_head("KPI tracking report",
                  "One button: every stock the fund <b>added</b>, its growth drivers and risks, the KPIs that track "
                  "them, what the latest SEC filings say about each KPI, and recent news on it, as a PDF.", "Portfolio")
-    hold = [h["ticker"] for h in report.holdings()]
+    _gone = db.not_public()
+    hold = [h["ticker"] for h in report.holdings() if h["ticker"] not in _gone]
     if is_editor():
         with st.container(border=True):
             st.markdown(f"**{len(hold)} added stock(s):** " + (", ".join(hold) if hold else "none yet. "

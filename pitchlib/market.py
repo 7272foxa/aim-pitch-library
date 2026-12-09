@@ -222,21 +222,27 @@ def quick(ticker: str) -> dict:
 
 
 # ---------------------------------------------------------------- performance since pitch date
-def performance(ticker: str, benchmark: str, since: str) -> tuple[dict | None, pd.DataFrame | None, str | None]:
-    """Total return (adjusted close) of ticker and benchmark from the pitch date to today."""
+def performance(ticker: str, benchmark: str, since: str, until: str | None = None
+                ) -> tuple[dict | None, pd.DataFrame | None, str | None]:
+    """Total return (adjusted close) of ticker and benchmark from the pitch date to today, or to `until` (the day a
+    stock stopped trading)."""
     try:
         start = pd.Timestamp(since)
+        end = pd.Timestamp(until) if until else None
     except Exception:  # noqa: BLE001
-        return None, None, f"Bad pitch date '{since}'"
+        return None, None, f"Bad date '{since}' / '{until}'"
     try:
         raw = _yf().download([ticker, benchmark], start=(start - pd.Timedelta(days=7)).date(),
+                             end=(end + pd.Timedelta(days=1)).date() if end is not None else None,
                              progress=False, auto_adjust=True)
         close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]]
     except Exception as e:  # noqa: BLE001
         return None, None, f"Price download failed: {e}"
-    close = close.dropna(how="all").ffill()
-    if close.empty or ticker not in close or benchmark not in close:
+    close = close.dropna(how="all")
+    if close.empty or ticker not in close or benchmark not in close or close[ticker].dropna().empty:
         return None, None, f"No prices for {ticker} or {benchmark} since {since}"
+    # A stock that stopped trading: stop where its own prices stop (don't carry its last price forward to today).
+    close = close[close.index <= close[ticker].dropna().index[-1]].ffill()
     after = close[close.index >= start]
     if after.empty:
         return None, None, "Pitch date is after the latest price"
@@ -254,6 +260,43 @@ def performance(ticker: str, benchmark: str, since: str) -> tuple[dict | None, p
         "bench_return": float(bench_ret),
         "excess_return": float(stock_ret - bench_ret),
     }, indexed, None
+
+
+def period_return(ticker: str, since: str, until: str | None = None) -> tuple[float | None, str | None]:
+    """Total return of one ticker (e.g. a benchmark ETF) between two dates."""
+    try:
+        start, end = pd.Timestamp(since), (pd.Timestamp(until) if until else None)
+        raw = _yf().download([ticker], start=(start - pd.Timedelta(days=7)).date(),
+                             end=(end + pd.Timedelta(days=1)).date() if end is not None else None,
+                             progress=False, auto_adjust=True)
+        close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]].rename(columns={"Close": ticker})
+        col = close[ticker].dropna()
+    except Exception as e:  # noqa: BLE001
+        return None, f"Price download failed: {e}"
+    after = col[col.index >= start]
+    if after.empty:
+        return None, f"No prices for {ticker} after {since}"
+    return float(after.iloc[-1] / after.iloc[0] - 1), None
+
+
+def not_trading(tickers: list[str], probe: str = "SPY") -> tuple[list[str], str | None]:
+    """Tickers with no Yahoo price in the last three weeks (likely acquired, taken private or delisted).
+    One download for all of them. A well-known ticker (SPY) is included as a check: if even it has no prices,
+    Yahoo is unreachable and nothing is reported."""
+    tickers = sorted({t.upper() for t in tickers if t})
+    if not tickers:
+        return [], None
+    start = (dt.date.today() - dt.timedelta(days=21)).isoformat()
+    try:
+        raw = _yf().download(tickers + [probe], start=start, progress=False, auto_adjust=True, threads=True)
+    except Exception as e:  # noqa: BLE001
+        return [], f"Price download failed: {e}"
+    if raw is None or raw.empty:
+        return [], "Yahoo returned no prices at all; try again later."
+    close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]]
+    if probe not in close or close[probe].dropna().empty:
+        return [], "Yahoo isn't answering right now; try again later."
+    return [t for t in tickers if t not in close or close[t].dropna().empty], None
 
 
 # ---------------------------------------------------------------- recent results
