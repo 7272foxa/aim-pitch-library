@@ -9,7 +9,9 @@ the documents). Each group is one pitch ("kind": "pitch") or one revisit ("kind"
 COMBINED FILES: one file can hold SEVERAL pitches (e.g. a semester's "Equity Fund Reports" PDF with a cover page listing
 each presenter, company, ticker and page). Make ONE ENTRY PER STOCK in such a file, using only that stock's pages, and
 give "pages": the range of that stock's pages counted in the PDF itself (the file's first page is 1, so a cover page
-shifts the printed page numbers), e.g. "3-5". For a file that holds only one pitch, "pages" is null.
+shifts the printed page numbers), e.g. "3-5", and give "combined_file": that combined file's name exactly as
+attached (several combined files may be attached, e.g. in a .zip). For a file that holds only one pitch, "pages" and
+"combined_file" are null.
 
 STEP 2 - ONE ENTRY PER GROUP. For every group, fill in one entry in exactly the format below. Use only that group's files.
 
@@ -82,6 +84,7 @@ FORMAT OF ONE ENTRY (replace the example values; keep every key; "format" stays 
   "portfolio": "Small Cap",
   "fund_named": "AIM Small Cap Fund",
   "pages": null,
+  "combined_file": null,
   "website": "https://www.zebra.com",
   "pitch_date": "2024-03-15",
   "analysts": ["First Last", "First Last"],

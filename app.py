@@ -5,6 +5,7 @@ Run with:  streamlit run app.py
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -302,9 +303,9 @@ def prompt_box(kind: str, key: str):
             "\"continue\" and save that reply too. About 3 to 5 pitches per chat works best.\n"
             "4. In **Bulk upload**, add the same .zip or files **plus** the reply file(s) and import. Each entry is "
             "matched to its pitch by ticker, type and date.\n\n"
-            "**One file with several pitches** (e.g. a semester's combined write-ups PDF): attach just that file with "
-            "this prompt, then use **Bulk upload → A combined write-up**. The reply gives each stock's pages, so each "
-            "pitch gets only its own pages.")
+            "**Files with several pitches each** (e.g. a semester's combined write-ups PDF): attach that file, several "
+            "of them, or a .zip of them with this prompt, then use **Bulk upload → A combined write-up**. The reply "
+            "gives each stock's file and pages, so each pitch gets only its own pages.")
         st.code(aifile.prompt_text(kind), language="text")
         st.download_button("Download the bulk prompt (.txt)", aifile.prompt_text(kind).encode(),
                            file_name="AIM_bulk_prompt.txt", key=f"dlp_{key}")
@@ -1305,73 +1306,151 @@ def _combined_dup_note(t: str, company: str | None, kind: str, date: str | None)
     return "Existing stock, new " + kind if db.stock(t) else "New stock"
 
 
+def _comb_match(raw: dict, ai_name: str, names: list[str]) -> str:
+    """Which combined file an AI entry belongs to. Tries, in order: the entry's "combined_file", the AI file's own
+    name (one reply per combined file, e.g. Spring2016.json for Spring2016.pdf), the entry's files_read and cited
+    source files, and finally the only file if there is just one. Returns "" if it can't tell."""
+    if len(names) == 1:
+        return names[0]
+
+    def base(s: str) -> str:
+        return Path(str(s or "")).name.lower()
+
+    def stem(s: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", Path(base(s)).stem)
+
+    by_base = {base(n): n for n in names}
+    by_stem = {stem(n): n for n in names}
+    cf = raw.get("combined_file")
+    if cf and (base(cf) in by_base or stem(cf) in by_stem):
+        return by_base.get(base(cf)) or by_stem[stem(cf)]
+    s_ai = re.sub(r"(bulk|aim|ai|reply|json)+$", "", stem(ai_name)) or stem(ai_name)
+    for s_, n in by_stem.items():
+        if s_ai and (s_ai == s_ or s_ai.startswith(s_) or s_.startswith(s_ai)):
+            return n
+    cited = [str(f) for f in (raw.get("files_read") or []) if f]
+    for k in ("drivers", "risks", "catalysts"):
+        cited += [str(it.get("source_file")) for it in (raw.get(k) or []) if isinstance(it, dict) and it.get("source_file")]
+    hits = {by_base.get(base(c)) or by_stem.get(stem(c)) for c in cited} - {None}
+    return hits.pop() if len(hits) == 1 else ""
+
+
 def page_combined():
-    """A combined write-up: one PDF (or Word file) holding several pitches, e.g. a semester's Equity Fund Reports."""
-    st.caption("For a file that holds several pitches (e.g. a semester's *Equity Fund Reports* PDF). The library splits "
-               "it so each stock gets only its own pages as its original document.")
-    st.markdown("**1. Upload the combined file**")
-    up = st.file_uploader("Combined write-up", type=["pdf", "docx"], key="comb_file")
-    st.markdown("**2. Make the AI file:** attach the combined file to a new chat in your chatbot with the bulk prompt "
-                "below. It returns one entry per stock, with each stock's pages.")
+    """Combined write-ups: PDFs (or Word files) each holding several pitches, e.g. a semester's Equity Fund Reports.
+    One file, several files, or a .zip of them."""
+    st.caption("For files that hold several pitches each (e.g. a semester's *Equity Fund Reports* PDF). Upload one, "
+               "several, or a **.zip** of them. The library splits each file so every stock gets only its own pages "
+               "as its original document.")
+    st.markdown("**1. Upload the combined file(s)**")
+    ups = st.file_uploader("Combined write-ups (.pdf, .docx, or a .zip of them)", type=["pdf", "docx", "zip"],
+                           accept_multiple_files=True, key="comb_file")
+    st.markdown("**2. Make the AI file:** attach the combined file(s) (or the .zip) to a new chat in your chatbot with the "
+                "bulk prompt below. It returns one entry per stock, with each stock's file and pages. For many files you "
+                "can also do one chat per file and upload every reply.")
     with st.expander("✨ Bulk prompt"):
         prompt_box("bulk", "comb_pg")
-    ai = st.file_uploader("**3. Upload the chatbot's reply** (.json or .txt)", type=["json", "txt"], key="comb_ai")
-    if not up or not ai:
+    ais = st.file_uploader("**3. Upload the chatbot's reply** (.json or .txt; one reply for everything, or one per file)",
+                           type=["json", "txt"], accept_multiple_files=True, key="comb_ai")
+    if not ups:
         return
-    data = up.getvalue()
-    is_pdf = up.name.lower().endswith(".pdf")
-    n_pages = split.page_count(data) if is_pdf else 0
-    entries, errs, notes = aifile.read_many(aifile.decode(ai.getvalue()))
-    if errs:
-        show_result(errs, [])
+    problems: list[str] = []
+    items = ingest.expand_uploads([(u.name, u.getvalue()) for u in ups], problems)
+    for p in problems:
+        st.error(p)
+    files: dict[str, bytes] = {}
+    ai_items = [(a.name, a.getvalue()) for a in (ais or [])]
+    for name, data in items:
+        ext = Path(name).suffix.lower()
+        if ext in (".pdf", ".docx"):
+            files[Path(name).name if Path(name).name not in files else name] = data
+        elif aifile.looks_like_ai_file(name, data) or (ext == ".json" and b"aim-bulk-v1" in data[:200000]):
+            ai_items.append((name, data))  # a reply saved inside the zip
+    skipped = [Path(n).name for n, _ in items if Path(n).suffix.lower() not in (".pdf", ".docx", ".json", ".txt")]
+    if skipped:
+        st.info("Not combined write-ups, so left out: " + ", ".join(skipped) + ". Use *Separate files for each pitch* for those.")
+    if not files:
+        st.warning("No PDF or Word file found in the upload.")
         return
-    for n in notes:
-        st.info(n)
+    names = list(files)
+    n_pages = {n: (split.page_count(d) if n.lower().endswith(".pdf") else 0) for n, d in files.items()}
+    if len(names) > 1:
+        st.caption(f"{len(names)} combined files: " + ", ".join(f"{n} ({n_pages[n]} pages)" if n_pages[n] else n
+                                                               for n in names))
+    if not ai_items:
+        return
+    entries = []  # (out, errors, warnings, raw, file name)
+    for ai_name, ai_data in ai_items:
+        ents, errs, notes = aifile.read_many(aifile.decode(ai_data))
+        if errs:
+            show_result([f"{ai_name}: {e}" for e in errs], [])
+            continue
+        for n in notes:
+            st.info(f"{ai_name}: {n}" if len(ai_items) > 1 else n)
+        entries += [(o, e, w, raw, _comb_match(raw, ai_name, names)) for o, e, w, raw in ents]
+    if not entries:
+        return
     pfs = list(db.portfolios())
     rows = []
-    for out, e, w, raw in entries:
+    for out, e, w, raw, fn in entries:
         t = (raw.get("ticker") or "").strip().upper()
-        rows.append({"Import": not e, "Ticker": t, "Company": raw.get("company") or "",
+        rows.append({"Import": not e and bool(fn), "Ticker": t, "Company": raw.get("company") or "",
                      "Type": raw.get("kind") or "pitch", "Date": raw.get("pitch_date") or "",
+                     "File": fn, "Pages": str(raw.get("pages") or ""),
                      "Fund named in file": raw.get("fund_named") or "",
                      "Portfolio": (out or {}).get("portfolio") or "",
-                     "Pages": str(raw.get("pages") or ""),
                      "Added?": "Unknown", "Check": " ".join(e) if e else (" ".join(w) if w else "OK"),
                      "Already in library?": _combined_dup_note(t, raw.get("company"), raw.get("kind") or "pitch",
                                                                raw.get("pitch_date"))})
-    st.markdown(f"**4. Check the {len(rows)} pitches found**" + (f" (the file has {n_pages} pages)" if n_pages else ""))
+    total = sum(n_pages.values())
+    st.markdown(f"**4. Check the {len(rows)} pitches found**"
+                + (f" (in {len(names)} files)" if len(names) > 1 else (f" (the file has {total} pages)" if total else "")))
     st.caption("Set the portfolio and the vote for each one. The write-ups don't record whether a stock got in, "
-               "so 'Added?' says Unknown until you change it. 'Pages' is the range inside this file (the cover is page 1).")
+               "so 'Added?' says Unknown until you change it. 'Pages' is the range inside that row's file (the cover is page 1).")
+    unmatched = sum(1 for r in rows if not r["File"])
+    if unmatched:
+        st.warning(f"{unmatched} pitch(es) could not be matched to a file. Pick the file in the 'File' column, then tick Import.")
+    key = "comb_tbl_" + hashlib.md5("|".join(names + [n for n, _ in ai_items]).encode()).hexdigest()[:10]
     edited = st.data_editor(
-        pd.DataFrame(rows), hide_index=True, width="stretch", key=f"comb_tbl_{up.name}_{ai.name}",
+        pd.DataFrame(rows), hide_index=True, width="stretch", key=key,
         disabled=["Check", "Fund named in file", "Already in library?"],
         column_config={
             "Import": st.column_config.CheckboxColumn(width="small"),
             "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], width="small"),
+            "File": st.column_config.SelectboxColumn(options=[""] + names, width="medium"),
             "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
             "Added?": st.column_config.SelectboxColumn(options=["Unknown", "Yes", "No"], width="small", required=True),
             "Check": st.column_config.TextColumn(width="large"),
             "Already in library?": st.column_config.TextColumn(width="medium"),
         })
-    if is_pdf:
-        bad = [r["Ticker"] for _, r in edited.iterrows() if r["Import"] and not split.parse_pages(r["Pages"], n_pages)]
-        if bad:
-            st.warning("No usable page range for: " + ", ".join(bad) + ". They will get the whole file.")
+    bad, nofile = [], []
+    for _, r in edited.iterrows():
+        if not r["Import"]:
+            continue
+        if r["File"] not in files:
+            nofile.append(r["Ticker"])
+        elif r["File"].lower().endswith(".pdf") and not split.parse_pages(r["Pages"], n_pages[r["File"]]):
+            bad.append(r["Ticker"])
+    if nofile:
+        st.warning("No file picked for: " + ", ".join(nofile) + ". They will be skipped.")
+    if bad:
+        st.warning("No usable page range for: " + ", ".join(bad) + ". They will get their whole file.")
     if not st.button("Create these pitches", type="primary"):
         return
     log = []
-    stem = up.name.rsplit(".", 1)[0]
     with db.deferred_push():
         for i, (_, r) in enumerate(edited.iterrows()):
             t = (r["Ticker"] or "").strip().upper()
-            if not r["Import"] or not t or i >= len(entries):
+            fn = r["File"]
+            if not r["Import"] or not t or i >= len(entries) or fn not in files:
                 continue
-            out, _, _, raw = entries[i]  # by row, so a stock that appears twice in the file keeps both entries
+            data = files[fn]
+            stem = Path(fn).stem
+            out, _, _, raw, _ = entries[i]  # by row, so a stock that appears twice keeps both entries
             raw = dict(raw, ticker=t, kind=r["Type"], pitch_date=r["Date"] or None,
                        portfolio=r["Portfolio"] or raw.get("portfolio"))
             date = r["Date"] or None
-            piece, note = (split.pdf_pages(data, r["Pages"]) if is_pdf else (None, "not a PDF"))
-            fname = f"{t}_{date or 'undated'}_{stem}.pdf" if piece else up.name
+            piece, note = (split.pdf_pages(data, r["Pages"]) if fn.lower().endswith(".pdf") else (None, "not a PDF"))
+            fname = f"{t}_{date or 'undated'}_{stem}.pdf" if piece else Path(fn).name
             ingest.ensure_stock(t, {"name": raw.get("company"), "sector": raw.get("sector"), "industry": raw.get("industry")},
                                 only_blank=True)
             existing = ingest.find_pitch(t, r["Type"], date)
@@ -1385,10 +1464,11 @@ def page_combined():
                 pid, _ = ingest.add_pitch(t, r["Type"], r["Portfolio"] or None, date, r["Added?"] or None,
                                           [(fname, piece or data)])
             e2, w2 = ingest.import_ai_file(pid, json.dumps(raw), f"{t}_ai_from_{stem}.json", fill_only=bool(existing))
-            db.log(who(), "imported from combined write-up", t, f"{up.name} ({note})")
-            log.append((("❌ " if e2 else "✅ ") + f"{t} {r['Type']} {date or ''}: "
-                       + (" ".join(e2) if e2 else ("added to the existing pitch" + merged if existing else "created"))
-                       + (f" · {note}" if piece else " · whole file attached"), w2))
+            db.log(who(), "imported from combined write-up", t, f"{Path(fn).name} ({note})")
+            log.append((("❌ " if e2 else "✅ ") + f"{t} {r['Type']} {date or ''}"
+                        + (f" ({Path(fn).name})" if len(names) > 1 else "") + ": "
+                        + (" ".join(e2) if e2 else ("added to the existing pitch" + merged if existing else "created"))
+                        + (f" · {note}" if piece else " · whole file attached"), w2))
     for line, notes_ in log:
         st.write(line)
         if notes_:
