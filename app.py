@@ -385,7 +385,7 @@ def page_search():
                         placeholder="Driver type: store growth, macro tailwind, mispricing, new contracts, revenue mix…",
                         label_visibility="collapsed")
     sort_opts = (["Most relevant"] if q else []) + ["Pitch date: newest first", "Pitch date: oldest first",
-                                                     "Name: A to Z", "Name: Z to A"]
+                                                     "Ticker: A to Z", "Ticker: Z to A"]
     sort = d2.selectbox("Sort", sort_opts, label_visibility="collapsed", key=f"sort_{bool(q)}")
     multi = d3.checkbox("Pitched more than once", help="Only stocks with two or more original pitches.")
     blanks = db.gaps()
@@ -405,8 +405,8 @@ def page_search():
     if sort.startswith("Pitch date"):
         dated = sorted([r for r in res if r["pitch_date"]], key=lambda r: r["pitch_date"], reverse="newest" in sort)
         res = dated + [r for r in res if not r["pitch_date"]]  # unknown dates last either way
-    elif sort.startswith("Name"):
-        res = sorted(res, key=lambda r: ((r["name"] or r["ticker"]).lower(), r["pitch_date"] or ""), reverse="Z to A" in sort)
+    elif sort.startswith("Ticker"):
+        res = sorted(res, key=lambda r: ((r["ticker"] or "").upper(), r["pitch_date"] or ""), reverse="Z to A" in sort)
     pthemes: dict[int, list[str]] = {}
     for r_ in db.rows("SELECT pitch_id, themes FROM items WHERE type='driver' AND themes IS NOT NULL AND themes != ''"):
         pthemes.setdefault(r_["pitch_id"], [])
