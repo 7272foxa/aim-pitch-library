@@ -11,7 +11,11 @@ field by field. Prompts live in `prompts/` and on the app's **AI prompts** page.
 
 The **KPI tracking report** is one button on the KPI report page: it takes every stock whose latest pitch was
 added, lists each growth driver and risk with the KPIs that track them (current value from Yahoo where measurable),
-searches Google News and Yahoo Finance for news on each KPI, and builds a PDF (optionally emailed). An optional
+searches Google News and Yahoo Finance for news on each KPI, and builds a PDF (optionally emailed). The PDF is the
+short version: a front page with the company events worth a look (deals, offerings, guidance, results, rating and
+management changes, sorted by rules in `pitchlib/digest.py`), a one-line scoreboard per stock (price move vs. its
+benchmark, latest SEC filing, events, KPI readings), then a compact note per stock. The long version with every
+filing quote and headline is a separate "Full detail" download. An optional
 step adds supports/challenges flags: copy the news pack into any chatbot with the report prompt and upload the reply.
 
 ## What you need
@@ -190,7 +194,8 @@ from Yahoo in one download, cached for 6 hours; delisted tickers show "no price 
 | `pitchlib/ingest.py` | Upload pipeline, zip/folder handling, ticker/date guessing, merge into existing pitches |
 | `pitchlib/db.py` | SQLite tables: stocks, pitches, documents, items (drivers/risks), kpis, comps, search index, audit, reports |
 | `pitchlib/cloud.py` | Supabase Storage: download/upload the database, original files, daily backups |
-| `pitchlib/report.py` | KPI report: news pack (Yahoo + Google News RSS), chatbot reply check, PDF, email |
+| `pitchlib/report.py` | KPI report: news pack (Yahoo + Google News RSS), chatbot reply check, full PDF, email |
+| `pitchlib/digest.py` | Short KPI report: headline rules (relevant / event / noise), scoreboard, the PDF PMs read |
 | `scripts/daily_job.py` | Daily backup and keep-awake, run by `.github/workflows/daily.yml` |
 
 If you change the prompt's format, change `pitchlib/aifile.py` (and the copy in the web version) to match.

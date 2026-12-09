@@ -2086,8 +2086,9 @@ def build_kpi_report(tickers: list[str], days: int) -> None:
 
 def page_report():
     ui.page_head("KPI tracking report",
-                 "One button: every stock the fund <b>added</b>, its growth drivers and risks, the KPIs that track "
-                 "them, what the latest SEC filings say about each KPI, and recent news on it, as a PDF.", "Portfolio")
+                 "One button: every stock the fund <b>added</b>, checked against its growth drivers, risks and KPIs. "
+                 "The PDF opens with the events worth a look and a one-line scoreboard per stock; the full detail "
+                 "is a separate download.", "Portfolio")
     hold = [h["ticker"] for h in report.holdings()]
     if is_editor():
         with st.container(border=True):
@@ -2118,9 +2119,14 @@ def page_report():
     st.caption(f"Built by {r['created_by']} · {len(pack['stocks'])} stocks · {n_kpi} KPIs · {n_fil} found in SEC filings · {n_news} headlines · "
                + ("AI flags added" if r["summary"] else "no AI flags (optional)"))
     pdf = c_report_pdf(r["id"], r["path"], r["pack_json"], r["summary_json"])
-    a, b = st.columns(2)
-    a.download_button("Download PDF", pdf, file_name=f"AIM_KPI_report_{r['week_of']}.pdf", mime="application/pdf",
-                      type="primary", width="stretch")
+    a, a2, b = st.columns(3)
+    a.download_button("Download report (PDF)", pdf, file_name=f"AIM_KPI_report_{r['week_of']}.pdf",
+                      mime="application/pdf", type="primary", width="stretch",
+                      help="The short report: events worth a look, a one-line scoreboard per stock, then a compact "
+                           "note per stock.")
+    a2.download_button("Full detail (long PDF)", c_report_full_pdf(r["id"], r["pack_json"], r["summary_json"]),
+                       file_name=f"AIM_KPI_report_{r['week_of']}_full.pdf", mime="application/pdf", width="stretch",
+                       help="Every KPI with every filing quote and matched headline. Long: for digging into one stock.")
     if is_editor():
         with b.popover("Email the report", width="stretch"):
             if not report.email_ready():
@@ -2134,7 +2140,7 @@ def page_report():
                         st.error("Enter at least one email address.")
                     else:
                         try:
-                            report.send(pdf, r["week_of"], rcpt, (r["summary"] or {}).get("overview", ""))
+                            report.send(pdf, r["week_of"], rcpt, report.email_body(pack, r["summary"]))
                         except Exception as e:  # noqa: BLE001
                             st.error(f"Sending failed: {e}")
                         else:
@@ -2167,6 +2173,18 @@ def page_report():
 
     if r["summary"] and r["summary"].get("overview"):
         st.info(r["summary"]["overview"])
+    dg = c_digest(r["pack_json"], r["summary_json"])
+    if dg["watch"]:
+        st.markdown("**Worth a look**")
+        tone = {1: "🟢", -1: "🔴", 0: "⚪"}
+        st.markdown("".join(
+            f"<div style='margin:2px 0 4px 0;font-size:14px'>{tone[x['tone']]} <b>{ui.esc(x['ticker'])}</b> "
+            f"<span style='font-size:11px;color:var(--muted);text-transform:uppercase'>{ui.esc(x['tag'])}</span> "
+            f"<a href='{ui.esc(x.get('url') or '#')}' target='_blank'>{ui.esc(x['title'])}</a> "
+            f"<span style='color:var(--muted);font-size:12px'>{ui.esc(x.get('publisher') or '')} · "
+            f"{ui.esc(x.get('date') or '')}</span></div>" for x in dg["watch"]), unsafe_allow_html=True)
+        st.caption("Headlines that name the company and describe an event, sorted by rules (no AI). "
+                   "All the detail is in the stocks below.")
     icon = {"supports": "🟢", "challenges": "🔴", "neutral": "⚪"}
     for s_ in pack["stocks"]:
         ss = (r["summary"] or {}).get("stocks", {}).get(s_["ticker"]) or {}
@@ -2229,16 +2247,29 @@ def page_report():
                                    file_name=f"AIM_KPI_report_{p_['week_of']}.pdf", key=f"rp_{p_['id']}")
 
 
+@st.cache_data(max_entries=20)
+def c_digest(pack_json, summary_json):
+    return report.digest.build(json.loads(pack_json), json.loads(summary_json) if summary_json else None)
+
+
+@st.cache_data(show_spinner="Building the full PDF…", max_entries=10)
+def c_report_full_pdf(rid, pack_json, summary_json):
+    return report.build_full_pdf(json.loads(pack_json), json.loads(summary_json) if summary_json else None)
+
+
+REPORT_LAYOUT = "short2"   # change when the short report's layout changes, so saved copies are rebuilt
+
+
 @st.cache_data(show_spinner="Building the PDF…", max_entries=20)
 def c_report_pdf(rid, path, pack_json, summary_json):
     """Build (or fetch the saved copy of) a report PDF; the inputs are the cache key."""
-    if path:
+    if path and path.endswith(f"_{REPORT_LAYOUT}.pdf"):
         data = db.read_file(path)
         if data:
             return data
     pdf = report.build_pdf(json.loads(pack_json), json.loads(summary_json) if summary_json else None)
     with db.deferred_push():
-        saved = db.save_file("reports", rid, f"AIM_KPI_report_{rid}.pdf", pdf)
+        saved = db.save_file("reports", rid, f"AIM_KPI_report_{rid}_{REPORT_LAYOUT}.pdf", pdf)
         db.execute("UPDATE reports SET path=? WHERE id=?", (saved, rid))
     return pdf
 

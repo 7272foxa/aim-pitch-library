@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from email.message import EmailMessage
 from pathlib import Path
 
-from . import aifile, db, market, sec
+from . import aifile, db, digest, market, sec
 
 PROMPT_FILE = Path(__file__).resolve().parent.parent / "prompts" / "report_prompt.txt"
 FLAGS = ("supports", "challenges", "neutral")
@@ -135,6 +135,8 @@ def gather(tickers: list[str], days: int = 7, per_kpi_search: bool = True, max_k
     key words it mentions; the rest are listed as other company news."""
     today = dt.date.today()
     since = (today - dt.timedelta(days=days)).isoformat()
+    port = _portfolios(tickers)
+    moves = price_moves(tickers, port, since)
     stocks = []
     for n_done, t in enumerate(tickers):
         if progress:
@@ -209,10 +211,58 @@ def gather(tickers: list[str], days: int = 7, per_kpi_search: bool = True, max_k
                 for q in sec.mentions(f["sents"], k["terms"], _hits):
                     k["filings"].append({"label": f["label"], "date": f["date"], "url": f["url"], "text": q})
         stocks.append({"ticker": t, "name": s.get("name") or t, "kpis": kpis, "news": uniq,
+                       "portfolio": (port.get(t) or (None, None))[0], "move": moves.get(t),
                        "filings": [{k_: v for k_, v in f.items() if k_ != "sents"} for f in filings]})
     if progress:
         progress(len(tickers), len(tickers), "")
     return {"week_of": today.isoformat(), "days": days, "stocks": stocks, "kind": "kpi"}
+
+
+def _portfolios(tickers: list[str]) -> dict[str, tuple[str | None, str | None]]:
+    """ticker -> (portfolio, benchmark) from the stock's latest pitch."""
+    try:
+        bench = db.portfolios()
+    except Exception:  # noqa: BLE001
+        bench = {}
+    out = {}
+    for t in tickers:
+        r = db.one("""SELECT portfolio FROM pitches WHERE ticker = ? AND portfolio IS NOT NULL AND portfolio != ''
+                      ORDER BY COALESCE(pitch_date, created_at) DESC LIMIT 1""", (t.upper(),))
+        p = (r or {}).get("portfolio")
+        out[t] = (p, bench.get(p))
+    return out
+
+
+def price_moves(tickers: list[str], port: dict, since: str) -> dict[str, dict]:
+    """ticker -> {ret, bench, bench_ret}: price change over the report window (one Yahoo download for all)."""
+    benches = sorted({b for _, b in port.values() if b})
+    try:
+        import pandas as pd
+        raw = market._yf().download(list(dict.fromkeys(tickers + benches)), start=dt.date.fromisoformat(since)
+                                    - dt.timedelta(days=6), progress=False, auto_adjust=True)
+        close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]].rename(
+            columns={"Close": tickers[0]})
+        close = close.ffill()
+    except Exception:  # noqa: BLE001 - prices are a nice-to-have
+        return {}
+
+    def ret(col):
+        if col not in close:
+            return None
+        c = close[col].dropna()
+        before = c[c.index < pd.Timestamp(since)]
+        if c.empty or before.empty:
+            return None
+        return float(c.iloc[-1] / before.iloc[-1] - 1)
+
+    b_ret = {b: ret(b) for b in benches}
+    out = {}
+    for t in tickers:
+        r = ret(t)
+        if r is not None:
+            b = (port.get(t) or (None, None))[1]
+            out[t] = {"ret": r, "bench": b, "bench_ret": b_ret.get(b)}
+    return out
 
 
 def pack_text(pack: dict) -> str:
@@ -300,7 +350,16 @@ FLAG_COLORS = {"supports": (20, 120, 60), "challenges": (180, 30, 30), "neutral"
 
 
 def build_pdf(pack: dict, summary: dict | None) -> bytes:
-    """The report, laid out stock by stock: each driver or risk, the KPIs that track it (current value where
+    """The short report PMs read: front page (events worth a look, scoreboard) and a compact note per stock."""
+    return digest.build_pdf(pack, summary)
+
+
+def email_body(pack: dict, summary: dict | None) -> str:
+    return digest.email_text(digest.build(pack, summary))
+
+
+def build_full_pdf(pack: dict, summary: dict | None) -> bytes:
+    """The full report, laid out stock by stock: each driver or risk, the KPIs that track it (current value where
     Yahoo measures it), and the headlines matched to each KPI with links. Unmatched headlines come last."""
     from fpdf import FPDF
 
@@ -465,6 +524,7 @@ def email_ready() -> bool:
 
 
 def send(pdf: bytes, week_of: str, to: list[str], overview: str = "") -> None:
+    """overview: the email's text above the attachment note (the short report's front page as text)."""
     e = email_settings()
     msg = EmailMessage()
     msg["Subject"] = f"AIM weekly KPI news report, week of {week_of}"
