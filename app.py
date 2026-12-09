@@ -2355,6 +2355,10 @@ def page_trends():
     if not every:
         st.info("No pitches yet. Upload pitches to see trends.")
         return
+    if view != "Competitions":
+        st.info("**About the vote data:** for many older pitches we have no record of the vote. For those, whether "
+                "a stock was added is judged by checking whether it is in the portfolio today, so a stock that was "
+                "added and later sold may show as not added.", icon="ℹ️")
     if view == "Competitions":
         st.caption("🏆 Pitches made for competitions. There is no fund vote, so approval rates show n/a.")
         trends_body(keep([r for r in every if r["portfolio"] in comps]), db.ALL_COMPETITIONS, mode, pick, years, "comp")
