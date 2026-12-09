@@ -185,9 +185,7 @@ def init() -> None:
             c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark) VALUES (?, ?)", (name, bench))
         for name, bench in DEFAULT_COMPETITIONS:
             c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark, type) VALUES (?, ?, 'competition')", (name, bench))
-        if not c.execute("SELECT 1 FROM sector_etfs LIMIT 1").fetchone():  # added Dec 2026; seeded once, then editable
-            c.executemany("INSERT INTO sector_etfs(portfolio, sector, etf) VALUES (?, ?, ?)",
-                          [(pf, sec, etf) for pf, m in DEFAULT_SECTOR_ETFS.items() for sec, etf in m.items()])
+        _ensure_sector_tables(c)
 
 
 @contextmanager
@@ -288,8 +286,34 @@ def norm_sector(sector: str | None) -> str | None:
     return SECTOR_ALIASES.get(x.lower())
 
 
+SECTOR_TABLES = """
+CREATE TABLE IF NOT EXISTS sector_etfs (portfolio TEXT NOT NULL DEFAULT '', sector TEXT NOT NULL, etf TEXT NOT NULL,
+                                        PRIMARY KEY (portfolio, sector));
+CREATE TABLE IF NOT EXISTS stock_sector_etf (ticker TEXT PRIMARY KEY, etf TEXT NOT NULL);
+"""
+_sector_ok = [False]
+
+
+def _ensure_sector_tables(c=None) -> None:
+    """Create and seed the sector ETF tables in a library that predates them (added Dec 2026). The app process can
+    outlive an update (init() then doesn't run again), so the sector functions call this too. Seeding inserts rows,
+    so the upgraded library is saved to Supabase as well."""
+    if _sector_ok[0] and c is None:
+        return
+    if c is None:
+        with connect() as c2:
+            _ensure_sector_tables(c2)
+        return
+    c.executescript(SECTOR_TABLES)
+    if not c.execute("SELECT 1 FROM sector_etfs LIMIT 1").fetchone():  # seeded once, then editable
+        c.executemany("INSERT INTO sector_etfs(portfolio, sector, etf) VALUES (?, ?, ?)",
+                      [(pf, sec, etf) for pf, m in DEFAULT_SECTOR_ETFS.items() for sec, etf in m.items()])
+    _sector_ok[0] = True
+
+
 def sector_etf_map() -> dict[str, dict[str, str]]:
     """Portfolio ('' = default) -> sector -> ETF."""
+    _ensure_sector_tables()
     out: dict[str, dict[str, str]] = {}
     for r in rows("SELECT * FROM sector_etfs"):
         out.setdefault(r["portfolio"], {})[r["sector"]] = r["etf"]
@@ -298,6 +322,7 @@ def sector_etf_map() -> dict[str, dict[str, str]]:
 
 def set_sector_etf_map(m: dict[str, dict[str, str]]) -> None:
     """Replace the whole map (blank cells are left out, so they fall back to the default)."""
+    _ensure_sector_tables()
     with connect() as c:
         c.execute("DELETE FROM sector_etfs")
         c.executemany("INSERT INTO sector_etfs(portfolio, sector, etf) VALUES (?, ?, ?)",
@@ -306,11 +331,13 @@ def set_sector_etf_map(m: dict[str, dict[str, str]]) -> None:
 
 
 def stock_sector_etfs() -> dict[str, str]:
+    _ensure_sector_tables()
     return {r["ticker"]: r["etf"] for r in rows("SELECT * FROM stock_sector_etf")}
 
 
 def set_stock_sector_etf(ticker: str, etf: str | None) -> None:
     """Give one stock its own sector ETF, or (etf blank) go back to the sector map."""
+    _ensure_sector_tables()
     if etf and etf.strip():
         execute("INSERT OR REPLACE INTO stock_sector_etf(ticker, etf) VALUES (?, ?)", (ticker.upper(), etf.strip().upper()))
     else:
