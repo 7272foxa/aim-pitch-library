@@ -1030,8 +1030,15 @@ def page_stock():
     if cur not in tickers:
         st.warning(f"{cur} is not in the library yet.")
         cur = tickers[0]
-    t = st.selectbox("Stock", tickers, index=tickers.index(cur),
-                     format_func=lambda x: f"{x} · {next((s['name'] for s in stocks if s['ticker'] == x), '') or ''}")
+    i = tickers.index(cur)
+    prev_t, next_t = tickers[i - 1], tickers[(i + 1) % len(tickers)]
+    nav_prev, nav_pick, nav_next = st.columns([1, 6, 1], vertical_alignment="bottom")
+    nav_prev.button(f"← {prev_t}", key="stock_prev", on_click=go_stock, args=(prev_t,), width="stretch",
+                    help=f"Previous stock alphabetically: {prev_t}")
+    nav_next.button(f"{next_t} →", key="stock_next", on_click=go_stock, args=(next_t,), width="stretch",
+                    help=f"Next stock alphabetically: {next_t}")
+    t = nav_pick.selectbox("Stock", tickers, index=i,
+                           format_func=lambda x: f"{x} · {next((s['name'] for s in stocks if s['ticker'] == x), '') or ''}")
     st.session_state.ticker = t
     st.query_params["ticker"] = t
     s = db.stock(t)
@@ -1066,41 +1073,40 @@ def page_stock():
                       if is_editor() else ""))
 
     if is_editor():
-        with st.popover("Company details / logo"):
-            st.caption("Fill in or fix the company's details. The logo comes from the ticker, or from the website's icon.")
-            nm = st.text_input("Company name", s.get("name") or "", key=f"nm_{t}")
-            sc = st.text_input("Sector", s.get("sector") or "", key=f"sc_{t}")
-            ind = st.text_input("Industry", s.get("industry") or "", key=f"ind_{t}")
-            web = st.text_input("Website", s.get("website") or "", placeholder="https://www.company.com", key=f"web_{t}")
-            if st.button("Save details", key=f"websave_{t}"):
-                db.execute("UPDATE stocks SET name=?, sector=?, industry=?, website=? WHERE ticker=?",
-                           (nm.strip() or None, sc.strip() or None, ind.strip() or None, web.strip() or None, t))
-                db.reindex_ticker(t)
-                db.log(who(), "edited company details", t, ", ".join(x for x in (nm, sc, ind, web) if x.strip()))
-                st.rerun()
-
-    if is_editor():
-        listing_box(s)
-
-    if is_editor():
-        with st.popover("Change ticker"):
-            st.caption("For a company whose ticker changed (renamed, reclassified, moved exchange). Every pitch, "
-                       "revisit, document, KPI and note moves to the new ticker. If the new ticker is already in the "
-                       "library, the two are merged.")
-            nt = st.text_input("New ticker (Yahoo format, e.g. META, 7203.T)", key=f"newtk_{t}").strip().upper()
-            if nt and nt != t and db.stock(nt):
-                st.warning(f"{nt} is already in the library: {t}'s pitches will be merged into it.")
-            if st.button("Change ticker", key=f"newtk_btn_{t}", disabled=not nt or nt == t, type="primary"):
-                try:
-                    how = db.rename_ticker(t, nt)
-                except ValueError as e:
-                    st.error(str(e))
-                else:
-                    db.log(who(), "changed ticker", nt, f"{t} -> {nt}" + (" (merged)" if how == "merged" else ""))
-                    st.session_state.ticker = nt
-                    st.query_params["ticker"] = nt
-                    st.cache_data.clear()
+        with st.container(horizontal=True):
+            with st.popover("Company details / logo"):
+                st.caption("Fill in or fix the company's details. The logo comes from the ticker, or from the website's icon.")
+                nm = st.text_input("Company name", s.get("name") or "", key=f"nm_{t}")
+                sc = st.text_input("Sector", s.get("sector") or "", key=f"sc_{t}")
+                ind = st.text_input("Industry", s.get("industry") or "", key=f"ind_{t}")
+                web = st.text_input("Website", s.get("website") or "", placeholder="https://www.company.com", key=f"web_{t}")
+                if st.button("Save details", key=f"websave_{t}"):
+                    db.execute("UPDATE stocks SET name=?, sector=?, industry=?, website=? WHERE ticker=?",
+                               (nm.strip() or None, sc.strip() or None, ind.strip() or None, web.strip() or None, t))
+                    db.reindex_ticker(t)
+                    db.log(who(), "edited company details", t, ", ".join(x for x in (nm, sc, ind, web) if x.strip()))
                     st.rerun()
+
+            listing_box(s)
+
+            with st.popover("Change ticker"):
+                st.caption("For a company whose ticker changed (renamed, reclassified, moved exchange). Every pitch, "
+                           "revisit, document, KPI and note moves to the new ticker. If the new ticker is already in the "
+                           "library, the two are merged.")
+                nt = st.text_input("New ticker (Yahoo format, e.g. META, 7203.T)", key=f"newtk_{t}").strip().upper()
+                if nt and nt != t and db.stock(nt):
+                    st.warning(f"{nt} is already in the library: {t}'s pitches will be merged into it.")
+                if st.button("Change ticker", key=f"newtk_btn_{t}", disabled=not nt or nt == t, type="primary"):
+                    try:
+                        how = db.rename_ticker(t, nt)
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        db.log(who(), "changed ticker", nt, f"{t} -> {nt}" + (" (merged)" if how == "merged" else ""))
+                        st.session_state.ticker = nt
+                        st.query_params["ticker"] = nt
+                        st.cache_data.clear()
+                        st.rerun()
 
     tabs = st.tabs(["Episode (now)", "Pitch details", "Drivers, risks & KPIs", "Original documents",
                     f"Revisits ({len(revisits)})", "Peers", "Similar theses"])
