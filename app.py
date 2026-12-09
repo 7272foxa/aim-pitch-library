@@ -374,7 +374,12 @@ def page_search():
                          help="Based on the vote on the stock's latest pitch.",
                          format_func=lambda k: {"Yes": "Added", "No": "Not added", "Unknown": "Vote unknown"}.get(k, k))
     counts = db.theme_counts()
-    d1, d2, d3 = st.columns([3, 1.4, 1.2])
+    d1, d4, d2, d3 = st.columns([2.2, 1.6, 1.4, 1.2])
+    terms = d4.multiselect("Semester or school year",
+                           trends.term_options([r_["pitch_date"] for r_ in db.rows("SELECT pitch_date FROM pitches")]),
+                           placeholder="Semester / school year", label_visibility="collapsed", key="s_terms",
+                           help="Fall = Aug to Dec, Spring = Jan to Jul; a school year runs Aug to Jul. "
+                                "Unknown = pitches with no date.")
     th = d1.multiselect("Driver type", [n for n in themes.NAMES if counts.get(n)],
                         format_func=lambda n: f"{n} ({counts.get(n, 0)})",
                         placeholder="Driver type: store growth, macro tailwind, mispricing, new contracts, revenue mix…",
@@ -395,6 +400,8 @@ def page_search():
         res = [r for r in res if n_orig.get(r["ticker"], 0) > 1]
     if only_blank:
         res = [r for r in res if r["ticker"] in blanks]
+    if terms:
+        res = [r for r in res if trends.in_terms(r["pitch_date"], terms)]
     if sort.startswith("Pitch date"):
         dated = sorted([r for r in res if r["pitch_date"]], key=lambda r: r["pitch_date"], reverse="newest" in sort)
         res = dated + [r for r in res if not r["pitch_date"]]  # unknown dates last either way
@@ -1461,8 +1468,19 @@ def page_library():
         df["missing"] = [", ".join(blanks.get(t_, [])) for t_ in df["ticker"]]
         df.columns = ["Ticker", "Company", "Sector", "Industry", "Portfolio(s)", "Times pitched", "Pitches + revisits",
                       "Latest date", "Missing information"]
-        if st.toggle(f"Only stocks with missing information ({len(blanks)})", key="lib_blank"):
-            df = df[df["Missing information"] != ""]
+        pdates = db.rows("SELECT ticker, pitch_date FROM pitches")
+        f1, f2 = st.columns([1.4, 2])
+        lterms = f1.multiselect("Pitched in", trends.term_options([r_["pitch_date"] for r_ in pdates]), key="lib_terms",
+                                placeholder="Any semester / school year",
+                                help="Only stocks with a pitch or revisit dated in one of these. Fall = Aug to Dec, "
+                                     "Spring = Jan to Jul; Unknown = a pitch with no date.")
+        if lterms:
+            keep_t = {r_["ticker"] for r_ in pdates if trends.in_terms(r_["pitch_date"], lterms)}
+            df = df[df["Ticker"].isin(keep_t)]
+        with f2:
+            st.write("")
+            if st.toggle(f"Only stocks with missing information ({len(blanks)})", key="lib_blank"):
+                df = df[df["Missing information"] != ""]
         st.caption("Click a column header to sort.")
         st.dataframe(df, hide_index=True, width="stretch")
         c1, c2 = st.columns([3, 1])
@@ -1527,6 +1545,9 @@ def bulk_edit():
                  or (f_pf == db.ALL_COMPETITIONS and r["portfolio"] in comps))
             and (f_vote == "All" or (r["added"] if r["added"] in ("Yes", "No") else "Unknown") == f_vote)
             and (f_kind == "All" or r["kind"] == f_kind)]
+    f_terms = st.multiselect("Semester or school year", trends.term_options([r_["pitch_date"] for r_ in db.rows("SELECT pitch_date FROM pitches")]),
+                             key="be_terms", placeholder="Any semester / school year", label_visibility="collapsed")
+    rows = [r for r in rows if trends.in_terms(r["pitch_date"], f_terms)]
     if not rows:
         st.info("No pitches match.")
         return
@@ -1536,7 +1557,7 @@ def bulk_edit():
                           (r["added"] if r["added"] in ("Yes", "No") else "Unknown"),
                           "Recommendation": r["recommendation"] or "",
                           "Price target": r["price_target"], "Analysts": r["analysts"] or ""} for r in rows])
-    key = f"be_tbl_{q}_{f_pf}_{f_vote}_{f_kind}_{st.session_state.get('be_ver', 0)}"
+    key = f"be_tbl_{q}_{f_pf}_{f_vote}_{f_kind}_{'|'.join(f_terms)}_{st.session_state.get('be_ver', 0)}"
     mode = st.segmented_control("Mode", ["Select rows, then set a field", "Edit cells one by one"],
                                 default="Select rows, then set a field", key="be_mode") or "Select rows, then set a field"
     shown = orig.drop(columns=["Select"])

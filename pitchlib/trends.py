@@ -39,6 +39,30 @@ def period_key(label: str):
     return (int(label[:4]), 0)
 
 
+def term_options(dates) -> list[str]:
+    """Choices for a semester / school year filter: each school year ('School year 2024-25') followed by its
+    semesters ('Fall 2024', 'Spring 2025'), newest first, then 'Unknown' if any pitch has no usable date."""
+    sems = {year_of(d, "semester") for d in dates}
+    unknown = "Unknown" in sems
+    sems.discard("Unknown")
+    out = []
+    for sy in sorted({school_year(f"{s.split()[1]}-{'09' if s.startswith('Fall') else '03'}-01") for s in sems},
+                     reverse=True):
+        out.append(f"School year {sy}")
+        start = int(sy[:4])
+        out += [s for s in (f"Spring {start + 1}", f"Fall {start}") if s in sems]
+    return out + (["Unknown"] if unknown else [])
+
+
+def in_terms(date: str | None, picked) -> bool:
+    """True if a pitch date falls in any picked semester or school year ('Unknown' = no usable date).
+    An empty pick matches everything."""
+    if not picked:
+        return True
+    sem = year_of(date, "semester")
+    return sem in picked or (sem != "Unknown" and f"School year {school_year(date)}" in picked)
+
+
 def vote(added: str | None) -> str:
     """Added, Not added, or Vote unknown (blank or 'Unknown'). Unknown votes are left out of approval rates."""
     return "Added" if added == "Yes" else "Not added" if added == "No" else "Vote unknown"
