@@ -158,10 +158,7 @@ def init() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(stocks)")}
         if "website" not in cols:  # added Dec 2026 for company logos
             c.execute("ALTER TABLE stocks ADD COLUMN website TEXT")
-        for col, typ in (("listing_status", "TEXT"), ("listing_date", "TEXT"), ("final_price", "REAL"),
-                         ("listing_note", "TEXT")):
-            if col not in cols:  # added Dec 2026: stock no longer public (acquired, taken private, delisted...)
-                c.execute(f"ALTER TABLE stocks ADD COLUMN {col} {typ}")
+        _ensure_listing_cols(c)
         pcols = {r[1] for r in c.execute("PRAGMA table_info(pitches)")}
         if "notes" not in pcols:  # added Dec 2026: free notes, e.g. for an earlier pitch recorded without files
             c.execute("ALTER TABLE pitches ADD COLUMN notes TEXT")
@@ -360,12 +357,31 @@ def listing(ticker: str) -> dict | None:
 
 def not_public() -> dict[str, dict]:
     """Ticker -> stock row, for every stock marked as no longer public."""
-    return {r["ticker"]: r for r in rows("SELECT * FROM stocks WHERE listing_status IS NOT NULL AND listing_status != ''")}
+    return {r["ticker"]: r for r in rows("SELECT * FROM stocks") if r.get("listing_status")}
+
+
+LISTING_COLS = (("listing_status", "TEXT"), ("listing_date", "TEXT"), ("final_price", "REAL"), ("listing_note", "TEXT"))
+
+
+def _ensure_listing_cols(c) -> bool:
+    """Add the no-longer-public columns to an older library (added Dec 2026). True if any were added."""
+    have = {r[1] for r in c.execute("PRAGMA table_info(stocks)")}
+    added = False
+    for col, typ in LISTING_COLS:
+        if col not in have:
+            c.execute(f"ALTER TABLE stocks ADD COLUMN {col} {typ}")
+            # ALTER doesn't count as a changed row, so touch the table: the upgraded library is then saved to
+            # Supabase too, and a fresh download elsewhere already has the columns.
+            c.execute("UPDATE stocks SET listing_status = NULL WHERE rowid = (SELECT MIN(rowid) FROM stocks)")
+            added = True
+    return added
 
 
 def set_listing(ticker: str, status: str | None, date: str | None = None, final_price: float | None = None,
                 note: str | None = None) -> None:
     """Mark a stock as no longer public (status = one of LISTING_REASONS), or public again (status None)."""
+    with connect() as c:  # make sure the columns exist even if this copy of the library predates them
+        _ensure_listing_cols(c)
     if status:
         execute("UPDATE stocks SET listing_status=?, listing_date=?, final_price=?, listing_note=? WHERE ticker=?",
                 (status, date or None, final_price, note or None, ticker.upper()))
