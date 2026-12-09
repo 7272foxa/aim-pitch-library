@@ -883,6 +883,7 @@ def listing_box(s) -> None:
             else:
                 db.set_listing(t, why, end.strip() or None, fpv, note.strip() or None)
                 db.log(who(), "marked no longer public", t, " ".join(filter(None, [why, end.strip(), fp.strip()])))
+                st.toast(f"Saved: {t} marked {why.lower()}.")
                 st.rerun()
         if s.get("listing_status") and c2.button("Still trading (undo)", key=f"ls_undo_{t}"):
             db.set_listing(t, None)
@@ -1879,14 +1880,24 @@ def not_public_tab():
                "weeks (one download for all of them, about 10 to 30 seconds). Then add each one's date and final "
                "price in the table above or on its stock page.")
     if st.button("Find stocks Yahoo can't price", key="np_find"):
-        with st.spinner(f"Checking {len(every) - len(gone)} stocks..."):
-            miss, err = market.not_trading([t for t in every if t not in gone])
-        if err:
-            st.warning(err)
+        todo = [t for t in every if t not in gone]
+        bar = st.progress(0.0, text=f"Checking {len(todo)} stocks on Yahoo...")
+        try:
+            miss, err = market.not_trading(todo, progress=lambda i, n: bar.progress(
+                i / n if n else 1.0, text=f"Checking {len(todo)} stocks on Yahoo... batch {min(i + 1, n)} of {n}"))
+        except Exception as e:  # noqa: BLE001 - never leave the editor with a blank screen
+            miss, err = [], f"The check failed: {str(e)[:200]}"
+        bar.empty()
+        if not miss and not err:
+            st.session_state.np_result = ("success", f"Checked {len(todo)} stocks: every one has a recent price on Yahoo.")
+        elif not miss:
+            st.session_state.np_result = ("warning", err)
         else:
-            st.session_state.np_suggest = miss
-            if not miss:
-                st.success("Every stock in the library has a recent price on Yahoo.")
+            st.session_state.np_result = ("info", f"Checked {len(todo)} stocks." + (f" {err}" if err else ""))
+        st.session_state.np_suggest = miss
+    if st.session_state.get("np_result"):
+        kind, msg = st.session_state.np_result
+        getattr(st, kind)(msg)
     sugg = [t for t in st.session_state.get("np_suggest", []) if t in every and t not in gone]
     if sugg:
         st.warning(f"No recent Yahoo price for {len(sugg)} stock(s): " + ", ".join(sugg) + ". Some may only need a "

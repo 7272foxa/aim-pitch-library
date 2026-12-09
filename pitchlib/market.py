@@ -279,24 +279,36 @@ def period_return(ticker: str, since: str, until: str | None = None) -> tuple[fl
     return float(after.iloc[-1] / after.iloc[0] - 1), None
 
 
-def not_trading(tickers: list[str], probe: str = "SPY") -> tuple[list[str], str | None]:
+def not_trading(tickers: list[str], probe: str = "SPY", chunk: int = 40, progress=None
+                ) -> tuple[list[str], str | None]:
     """Tickers with no Yahoo price in the last three weeks (likely acquired, taken private or delisted).
-    One download for all of them. A well-known ticker (SPY) is included as a check: if even it has no prices,
-    Yahoo is unreachable and nothing is reported."""
+    Downloads in small batches (one big download of hundreds of tickers can run the free cloud server out of
+    memory), one at a time. A well-known ticker (SPY) rides along in every batch as a check: if even it has no
+    prices, Yahoo isn't answering and that batch is reported as unchecked instead of as missing."""
     tickers = sorted({t.upper() for t in tickers if t})
-    if not tickers:
-        return [], None
     start = (dt.date.today() - dt.timedelta(days=21)).isoformat()
-    try:
-        raw = _yf().download(tickers + [probe], start=start, progress=False, auto_adjust=True, threads=True)
-    except Exception as e:  # noqa: BLE001
-        return [], f"Price download failed: {e}"
-    if raw is None or raw.empty:
-        return [], "Yahoo returned no prices at all; try again later."
-    close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]]
-    if probe not in close or close[probe].dropna().empty:
-        return [], "Yahoo isn't answering right now; try again later."
-    return [t for t in tickers if t not in close or close[t].dropna().empty], None
+    missing, unchecked, last_err = [], [], None
+    batches = [tickers[i:i + chunk] for i in range(0, len(tickers), chunk)]
+    for n, batch in enumerate(batches):
+        if progress:
+            progress(n, len(batches))
+        try:
+            raw = _yf().download(batch + [probe], start=start, progress=False, auto_adjust=True, threads=False)
+            close = None if raw is None or raw.empty else (
+                raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]])
+        except Exception as e:  # noqa: BLE001
+            close, last_err = None, f"Price download failed: {str(e)[:150]}"
+        if close is None or probe not in close or close[probe].dropna().empty:
+            unchecked += batch
+            continue
+        missing += [t for t in batch if t not in close or close[t].dropna().empty]
+    if progress:
+        progress(len(batches), len(batches))
+    if unchecked and len(unchecked) == len(tickers):
+        return [], (last_err or "Yahoo isn't answering this server right now") + ". Try again in a few minutes."
+    note = (f"Yahoo didn't answer for {len(unchecked)} of {len(tickers)} stocks; press the button again later to "
+            "check those." if unchecked else None)
+    return missing, note
 
 
 # ---------------------------------------------------------------- recent results
