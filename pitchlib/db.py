@@ -158,6 +158,10 @@ def init() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(stocks)")}
         if "website" not in cols:  # added Dec 2026 for company logos
             c.execute("ALTER TABLE stocks ADD COLUMN website TEXT")
+        for col, typ in (("listing_status", "TEXT"), ("listing_date", "TEXT"), ("final_price", "REAL"),
+                         ("listing_note", "TEXT")):
+            if col not in cols:  # added Dec 2026: stock no longer public (acquired, taken private, delisted...)
+                c.execute(f"ALTER TABLE stocks ADD COLUMN {col} {typ}")
         pcols = {r[1] for r in c.execute("PRAGMA table_info(pitches)")}
         if "notes" not in pcols:  # added Dec 2026: free notes, e.g. for an earlier pitch recorded without files
             c.execute("ALTER TABLE pitches ADD COLUMN notes TEXT")
@@ -339,6 +343,42 @@ def all_stocks() -> list[dict]:
            FROM stocks s LEFT JOIN pitches p ON p.ticker = s.ticker
            GROUP BY s.ticker ORDER BY s.ticker"""
     )
+
+
+# ---------- stocks no longer public ----------
+# A stock that stopped trading (acquired, taken private, delisted...) keeps its pitches but gets a listing status,
+# the date it stopped trading and, when known, the final price (deal price per share or last trade). The app then
+# stops asking Yahoo for live numbers and measures performance up to that date instead of showing blanks.
+LISTING_REASONS = ["Acquired", "Taken private", "Merged", "Delisted", "Bankrupt", "Other"]
+
+
+def listing(ticker: str) -> dict | None:
+    """The stock's 'no longer public' record, or None while it still trades."""
+    s = stock(ticker)
+    return s if s and s.get("listing_status") else None
+
+
+def not_public() -> dict[str, dict]:
+    """Ticker -> stock row, for every stock marked as no longer public."""
+    return {r["ticker"]: r for r in rows("SELECT * FROM stocks WHERE listing_status IS NOT NULL AND listing_status != ''")}
+
+
+def set_listing(ticker: str, status: str | None, date: str | None = None, final_price: float | None = None,
+                note: str | None = None) -> None:
+    """Mark a stock as no longer public (status = one of LISTING_REASONS), or public again (status None)."""
+    if status:
+        execute("UPDATE stocks SET listing_status=?, listing_date=?, final_price=?, listing_note=? WHERE ticker=?",
+                (status, date or None, final_price, note or None, ticker.upper()))
+    else:
+        execute("UPDATE stocks SET listing_status=NULL, listing_date=NULL, final_price=NULL, listing_note=NULL "
+                "WHERE ticker=?", (ticker.upper(),))
+
+
+def listing_label(s: dict | None) -> str:
+    """Short label such as 'Acquired 2024-03-01', or '' for a stock that still trades."""
+    if not s or not s.get("listing_status"):
+        return ""
+    return " ".join(filter(None, [s["listing_status"], s.get("listing_date") or ""]))
 
 
 # ---------- pitches ----------
