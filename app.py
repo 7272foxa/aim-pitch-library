@@ -404,6 +404,11 @@ def page_search():
                              help="Only stocks with blank fields: company name, sector or industry, or on the latest "
                                   "pitch the date, portfolio, price target, recommendation, analysts, summary, "
                                   "documents or AI pitch file. A vote of Unknown is not counted as missing.")
+    flags = _all_reviews()
+    flagged = {t for t, r_ in flags.items() if r_["ips"] or r_["pt_level"]}
+    only_flag = d3.checkbox(f"Review flags ({len(flagged)})",
+                            help="Only held stocks with an IPS review trigger (trailing the fund benchmark by the "
+                                 "review threshold) or at / past their price target. Details on the Review flags page.")
     res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind,
                         th or None, None if added == "All" else added)
     n_orig = {x["ticker"]: x["n_original"] or 0 for x in db.all_stocks()}
@@ -411,6 +416,8 @@ def page_search():
         res = [r for r in res if n_orig.get(r["ticker"], 0) > 1]
     if only_blank:
         res = [r for r in res if r["ticker"] in blanks]
+    if only_flag:
+        res = [r for r in res if r["ticker"] in flagged]
     if terms:
         res = [r for r in res if trends.in_terms(r["pitch_date"], terms)]
     if sort.startswith("Pitch date"):
@@ -436,7 +443,8 @@ def page_search():
                                           if n_orig.get(r["ticker"], 0) > 1 else "",
                                           ui.chip(db.listing_label(gone[r["ticker"]]), "bad") if r["ticker"] in gone else "",
                                           f'<span class="aim-chip bad" title="Missing: {ui.esc(", ".join(blanks[r["ticker"]]))}">'
-                                          f'⚠ Missing {len(blanks[r["ticker"]])}</span>' if r["ticker"] in blanks else ""]))
+                                          f'⚠ Missing {len(blanks[r["ticker"]])}</span>' if r["ticker"] in blanks else ""]
+                                         + (review_chips(r["ticker"], r=flags[r["ticker"]]) if r["ticker"] in flags else [])))
             meta = [f"<span>{ui.esc(r['pitch_date'] or 'date unknown')}</span>"]
             if r["recommendation"]:
                 meta.append(f"<span>Rec <b>{ui.esc(r['recommendation'])}</b></span>")
@@ -2690,10 +2698,22 @@ def _stock_review(t: str) -> dict | None:
     return memo[t]
 
 
-def review_chips(t: str, s: dict) -> list[str]:
-    if s.get("listing_status"):
+def _all_reviews() -> dict[str, dict]:
+    """Ticker -> review result for every held stock (one cached price download, shared with Review flags)."""
+    if "__all__" not in _RV_MEMO:
+        hs = review.holdings()
+        close = None
+        if hs:
+            with st.spinner("Checking held stocks for review flags…"):
+                close, _ = _review_prices(hs)
+        _RV_MEMO["__all__"] = {r["ticker"]: r for r in review.run(close, hs)} if close is not None else {}
+    return _RV_MEMO["__all__"]
+
+
+def review_chips(t: str, s: dict | None = None, r: dict | None = None) -> list[str]:
+    if s and s.get("listing_status"):
         return []
-    r = _stock_review(t)
+    r = r or _stock_review(t)
     if not r:
         return []
     out = []
