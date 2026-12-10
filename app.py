@@ -2798,49 +2798,58 @@ def performance_by_vote(rows: list[dict], key: str) -> None:
     if err:
         st.warning(err)
     lines = perf.per_pitch(rows, close)
-    blend = perf.blended(lines)
+    how = st.segmented_control("Show each group's", list(perf.STATS), default="Average", key=f"tr_stat_{key}",
+                               help="**Average** (mean) adds every pitch's return and divides by the number of pitches, "
+                                    "so one big winner or loser can move it a lot. **Median** is the middle pitch: half "
+                                    "did better, half did worse, so outliers don't move it.") or "Average"
+    w = perf.STATS[how]
+    word = "average" if w == "avg" else "median"
+    blend = perf.blended(lines, how)
     if not any(b["With prices"] for b in blend):
         st.info("No price data for these pitches yet.")
         return
+    st.caption(f"Showing the **{how.lower()}** {'(mean) ' if w == 'avg' else '(middle pitch) '}of each group's pitches "
+               "in every figure, chart and table below. The beat-benchmark rates are the same either way.")
     by = {b["Group"]: b for b in blend}
     a, n = by.get("Added"), by.get("Not added")
-    if a and n and a["12m avg vs benchmark"] is not None and n["12m avg vs benchmark"] is not None:
-        diff = a["12m avg vs benchmark"] - n["12m avg vs benchmark"]
-        st.markdown(f"In the year after the pitch, stocks the fund **added** did {a['12m avg vs benchmark']:+.1%} vs. "
-                    f"their benchmark on average ({a['12m pitches']} pitches) and stocks **not added** did "
-                    f"{n['12m avg vs benchmark']:+.1%} ({n['12m pitches']} pitches): the vote "
+    k12, ks12 = f"12m {w} vs benchmark", f"12m {w} vs sector"
+    if a and n and a[k12] is not None and n[k12] is not None:
+        diff = a[k12] - n[k12]
+        st.markdown(f"In the year after the pitch, stocks the fund **added** did {a[k12]:+.1%} vs. "
+                    f"their benchmark ({word}, {a['12m pitches']} pitches) and stocks **not added** did "
+                    f"{n[k12]:+.1%} ({n['12m pitches']} pitches): the vote "
                     + (f"**picked better by {diff * 100:.1f} percentage points**." if diff > 0
                        else f"**trailed by {-diff * 100:.1f} percentage points**."))
-    if a and n and a["12m avg vs sector"] is not None and n["12m avg vs sector"] is not None:
-        st.markdown(f"Against their **sector ETFs** over the same year: added {a['12m avg vs sector']:+.1%}, "
-                    f"not added {n['12m avg vs sector']:+.1%}.")
-    chart = [{"Group": b["Group"], "Measure": m, "Value": b[col]} for b in blend
-             for m, col in (("12m avg return", "12m avg return"), ("12m avg vs benchmark", "12m avg vs benchmark"),
-                            ("12m avg vs sector ETF", "12m avg vs sector"),
-                            ("Annualized vs benchmark (since pitch)", "Annualized avg vs benchmark"))
+    if a and n and a[ks12] is not None and n[ks12] is not None:
+        st.markdown(f"Against their **sector ETFs** over the same year ({word}): added {a[ks12]:+.1%}, "
+                    f"not added {n[ks12]:+.1%}.")
+    measures = ((f"12m {w} return", f"12m {w} return"), (f"12m {w} vs benchmark", f"12m {w} vs benchmark"),
+                (f"12m {w} vs sector ETF", f"12m {w} vs sector"),
+                (f"Annualized {w} vs benchmark (since pitch)", f"Annualized {w} vs benchmark"))
+    chart = [{"Group": b["Group"], "Measure": m, "Value": b[col]} for b in blend for m, col in measures
              if b[col] is not None]
     if chart:
         ch = alt.Chart(pd.DataFrame(chart)).mark_bar().encode(
             x=alt.X("Group:N", title=None, sort=perf.GROUPS, axis=alt.Axis(labelAngle=0)),
-            xOffset=alt.XOffset("Measure:N"),
-            y=alt.Y("Value:Q", title=None, axis=alt.Axis(format="%")),
+            xOffset=alt.XOffset("Measure:N", sort=[m for m, _ in measures]),
+            y=alt.Y("Value:Q", title=f"{how} per group", axis=alt.Axis(format="%")),
             color=alt.Color("Measure:N", legend=alt.Legend(orient="bottom", title=None, labelLimit=0),
-                            scale=alt.Scale(domain=["12m avg return", "12m avg vs benchmark", "12m avg vs sector ETF",
-                                                    "Annualized vs benchmark (since pitch)"],
+                            scale=alt.Scale(domain=[m for m, _ in measures],
                                             range=["#003366", "#FFCC00", "#5b8fc7", "#8a9bb0"])),
-            tooltip=["Group", "Measure", alt.Tooltip("Value:Q", format=".1%")]).properties(height=280)
+            tooltip=["Group", "Measure", alt.Tooltip("Value:Q", format=".1%")]).properties(
+                height=280, title=f"{how} of each group's pitches")
         st.altair_chart(ch, width="stretch")
     pct = {c: st.column_config.NumberColumn(format="percent") for c in
-           ("12m avg return", "12m avg vs benchmark", "12m beat benchmark", "Since pitch avg return", "Since pitch median",
-            "Since pitch avg vs benchmark", "Beat benchmark", "Annualized avg vs benchmark",
+           (f"12m {w} return", f"12m {w} vs benchmark", "12m beat benchmark", f"Since pitch {w} return",
+            f"Since pitch {w} vs benchmark", "Beat benchmark", f"Annualized {w} vs benchmark",
             "Return", "Benchmark return", "Excess", "Annualized", "Annualized excess", "12m return", "12m excess",
-            "12m avg vs sector", "Since pitch avg vs sector", "Beat sector",
+            f"12m {w} vs sector", f"Since pitch {w} vs sector", "Beat sector",
             "Sector return", "vs sector", "12m vs sector", "Annualized vs sector")}
     st.dataframe(pd.DataFrame(blend), hide_index=True, width="stretch", column_config=pct)
     st.caption("Vote unknown is shown on its own and left out of the comparison. Stocks marked **no longer public** "
                "(acquired, taken private, delisted) are measured from the pitch to their last trading day, the "
                "benchmark over the same days. Pitches without a date, a portfolio benchmark or price data are left out "
-               "of the averages they can't be measured for; the Note column in *Each pitch* says why.")
+               "of the figures they can't be measured for; the Note column in *Each pitch* says why.")
     _unpriced = sorted({x["Ticker"] for x in lines if x["Note"].startswith("no price data")})
     if _unpriced:
         st.caption(f"No Yahoo prices for {len(_unpriced)} stock(s): {', '.join(_unpriced)}. If they were acquired or "

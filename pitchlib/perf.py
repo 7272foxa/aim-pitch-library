@@ -2,7 +2,7 @@
 
 Each original pitch is measured from its pitch date: the stock's total return (adjusted close, so dividends count)
 and its return minus its portfolio's benchmark over the same days. Groups are equal-weighted (every pitch counts
-the same), which is the "blended" number. Because pitches span many years, three views are given:
+the same), which is the "blended" number, shown as the average (mean) or the median of the pitches. Because pitches span many years, three views are given:
 - since pitch: raw return to today (old pitches weigh heavily),
 - first 12 months: only pitches at least a year old, each measured over the year after its pitch (fairest comparison),
 - annualized: return per year since pitch, so a 2016 pitch and a 2025 pitch are on the same scale.
@@ -162,8 +162,14 @@ def _med(xs):
     return stats.median(xs) if xs else None
 
 
-def blended(lines: list[dict]) -> list[dict]:
-    """Equal-weighted results for each vote group."""
+STATS = {"Average": "avg", "Median": "median"}
+
+
+def blended(lines: list[dict], how: str = "Average") -> list[dict]:
+    """Equal-weighted results for each vote group: the average (mean) or the median of the pitches' returns.
+    Column names carry the word ("avg" or "median") so a table or chart always says which one it shows."""
+    w = STATS.get(how, "avg")
+    f = _med if w == "median" else _avg
     res = []
     for g in GROUPS:
         ls = [x for x in lines if x["Vote"] == g]
@@ -178,12 +184,12 @@ def blended(lines: list[dict]) -> list[dict]:
         s12 = [x["12m vs sector"] for x in ls if x["12m vs sector"] is not None]
         res.append({
             "Group": g, "Pitches": len(ls), "With prices": len(rets),
-            "12m avg return": _avg(r12), "12m avg vs benchmark": _avg(e12),
+            f"12m {w} return": f(r12), f"12m {w} vs benchmark": f(e12),
             "12m beat benchmark": (sum(1 for x in e12 if x > 0) / len(e12)) if e12 else None, "12m pitches": len(e12),
-            "Since pitch avg return": _avg(rets), "Since pitch median": _med(rets),
-            "Since pitch avg vs benchmark": _avg(exc), "Beat benchmark": (sum(1 for x in exc if x > 0) / len(exc)) if exc else None,
-            "Annualized avg vs benchmark": _avg(ann),
-            "12m avg vs sector": _avg(s12), "Since pitch avg vs sector": _avg(sec),
+            f"Since pitch {w} return": f(rets),
+            f"Since pitch {w} vs benchmark": f(exc), "Beat benchmark": (sum(1 for x in exc if x > 0) / len(exc)) if exc else None,
+            f"Annualized {w} vs benchmark": f(ann),
+            f"12m {w} vs sector": f(s12), f"Since pitch {w} vs sector": f(sec),
             "Beat sector": (sum(1 for x in sec if x > 0) / len(sec)) if sec else None,
         })
     return res
