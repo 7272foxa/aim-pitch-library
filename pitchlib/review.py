@@ -343,7 +343,7 @@ def build_pdf(res: list[dict], th: dict, as_of: str) -> bytes:
         pdf.cell(cols2[4], 5.5, "check" if r["pt_check"] else f"{r['pt_gap'] * 100:+.0f}%", align="C")
         pdf.set_font("Helvetica", "", 7)
         pdf.set_text_color(*GREY)
-        pdf.cell(cols2[5], 5.5, _latin((r["pt_check"] or f"{r['pt_from']}" + (" (downside target)" if r.get("pt_down") else ""))[:66]))
+        pdf.cell(cols2[5], 5.5, _latin((r["pt_check"] or f"{r['pt_from']}" + (" (downside target)" if r.get("pt_down") else ""))[:58]))
         pdf.ln()
     if not pts:
         para("No held stock has reached its price target.", 9, "I", green)
