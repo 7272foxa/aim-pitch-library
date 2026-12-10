@@ -238,7 +238,7 @@ def fmt_price(v, cur=None):
 
 
 ui.inject()
-SHORT = {"Upload a pitch": "Upload"}
+SHORT = {"Upload a pitch": "Upload", "Stock page": "Stock", "AI prompts": "Prompts"}  # short tab labels so the bar fits one row
 AUTO_PF = "From the AI file"
 
 

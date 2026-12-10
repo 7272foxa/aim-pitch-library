@@ -46,16 +46,17 @@ header[data-testid="stHeader"] { display: none !important; }
 .st-key-topbar [data-testid="stButtonGroup"] { justify-content: flex-end; }
 .st-key-topbar [data-testid="stElementContainer"] { margin: 0; }
 .st-key-topbar [data-testid="stMarkdownContainer"] p { margin: 0; }
-.st-key-topbar [data-testid="stButtonGroup"] > div { flex-wrap: nowrap; justify-content: flex-end; gap: 0; }
+/* wrap is only a safety net: if the tabs ever outgrow the bar they drop to a second row instead of running under the title */
+.st-key-topbar [data-testid="stButtonGroup"] > div { flex-wrap: wrap; justify-content: flex-end; gap: 0; }
 /* one row: brand and Editing take only the width they need, the tabs get the rest */
-.st-key-topbar [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 12px; }
+.st-key-topbar [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 16px; }
 .st-key-topbar [data-testid="stColumn"]:first-child,
 .st-key-topbar [data-testid="stColumn"]:nth-child(3) { flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; }
 .st-key-topbar [data-testid="stColumn"]:nth-child(2) { flex: 1 1 auto !important; width: auto !important; min-width: 0 !important; }
 .st-key-topbar [data-testid="stColumn"]:nth-child(2) [data-testid="stVerticalBlock"] { align-items: flex-end; }
 .st-key-topbar button[data-variant="segmented_control"] {
   border: 0 !important; background: transparent !important; color: rgba(255,255,255,.82) !important; box-shadow: none !important;
-  border-radius: 6px !important; padding: 6px 8px !important; min-height: 0 !important; white-space: nowrap; }
+  border-radius: 6px !important; padding: 6px 7px !important; min-height: 0 !important; white-space: nowrap; }
 .st-key-topbar button[data-variant="segmented_control"] p { font-size: 14px; font-weight: 500; white-space: nowrap; }
 /* narrow windows: let the tabs wrap again rather than spill off the bar */
 @media (max-width: 1100px) {
