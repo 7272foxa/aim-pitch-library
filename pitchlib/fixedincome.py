@@ -157,3 +157,42 @@ def current_vs_bench(close: pd.DataFrame | None) -> dict:
         p = sum(rs) / len(rs) if rs else None
         out[name] = {"holdings": p, "bench": b, "excess": None if p is None or b is None else p - b, "n": len(rs)}
     return out
+
+
+def periods_for_chart() -> list[dict]:
+    """Every position as a bar for the holdings timeline: ticker, fund, start, end, still held."""
+    st_ = trading.status()
+    start, through = st_.get("start"), st_.get("through") or dt.date.today().isoformat()
+    out = []
+    for r in holding_periods(None):
+        s = r["_start"]
+        out.append({"ticker": r["ticker"], "fund": r["fund"], "start": s, "end": r["_end"] or through,
+                    "held": r["_end"] is None, "from_label": r["from"], "to_label": r["to"]})
+    return out
+
+
+def portfolio_index(close: pd.DataFrame | None) -> pd.DataFrame | None:
+    """Daily index (100 at the start of the data) of an equal-weighted mix of the funds held each day, rebalanced
+    to equal weights daily, vs. the benchmark. A reconstruction from which funds were held, not the fund's actual
+    return (real weights differ)."""
+    if close is None:
+        return None
+    bench = benchmark()
+    st_ = trading.status()
+    start = st_.get("start")
+    if not start or bench not in close.columns:
+        return None
+    px = close[close.index >= pd.Timestamp(start)]
+    rets = px.pct_change()
+    held = pd.DataFrame(False, index=px.index, columns=px.columns)
+    for r in periods_for_chart():
+        if r["ticker"] not in held.columns:
+            continue
+        s = pd.Timestamp(r["start"])
+        e = pd.Timestamp(r["end"]) if not r["held"] else px.index.max()
+        held.loc[(held.index > s) & (held.index <= e), r["ticker"]] = True
+    funds = [c for c in px.columns if c != bench or held[c].any()]
+    port = rets[funds].where(held[funds]).mean(axis=1, skipna=True).fillna(0)
+    out = pd.DataFrame({"Fixed Income (equal-weighted)": 100 * (1 + port).cumprod(),
+                        bench: 100 * (1 + rets[bench].fillna(0)).cumprod()})
+    return out

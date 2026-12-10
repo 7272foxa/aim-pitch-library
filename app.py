@@ -100,7 +100,8 @@ def who() -> str:
 
 
 EDIT_PAGES = ["Upload a pitch", "Bulk upload", "Settings"]
-ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "KPI report", "Review flags", "Trends", "AI prompts", "Library",
+ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "KPI report", "Review flags", "Trends", "Fixed Income",
+             "AI prompts", "Library",
              "Activity", "Settings"]
 PAGES = [p_ for p_ in ALL_PAGES if is_editor() or p_ not in EDIT_PAGES]
 
@@ -238,7 +239,7 @@ def fmt_price(v, cur=None):
 
 
 ui.inject()
-SHORT = {"Upload a pitch": "Upload", "Stock page": "Stock", "AI prompts": "Prompts"}  # short tab labels so the bar fits one row
+SHORT = {"Upload a pitch": "Upload", "Stock page": "Stock", "AI prompts": "Prompts", "Fixed Income": "Fixed inc."}  # short tab labels so the bar fits one row
 AUTO_PF = "From the AI file"
 
 
@@ -1957,12 +1958,13 @@ def trading_tab():
                        "latest FactSet Weights exports.")
     else:
         st.info("No trading data yet." + (" Load it below." if is_editor() else " An editor loads it here."))
+    st.caption("Fixed Income trades and rebalances have their own page: **Fixed Income** in the top bar.")
     if st.session_state.get("tr_msg"):
         st.success(st.session_state.pop("tr_msg"))
     for w_ in st.session_state.pop("tr_warn", []):
         st.warning(w_)
 
-    views = ["Trades", "Fixed Income rebalances"]
+    views = ["Trades"]
     if is_editor():
         views = ["Load data", "Owned, not in library", "Votes from trades", "Matching"] + views
     view = st.radio("Show", views, horizontal=True, key="tr_view", label_visibility="collapsed")
@@ -2149,68 +2151,154 @@ def trading_tab():
         st.dataframe(out, hide_index=True, width="stretch")
         st.download_button("Download CSV", out.to_csv(index=False).encode(), "aim_trades.csv", "text/csv")
 
-    elif view == "Fixed Income rebalances":
-        fixed_income_view()
 
 
 def _pct(x, signed: bool = True) -> str:
     return "" if x is None or pd.isna(x) else (f"{x * 100:+.1f}%" if signed else f"{x * 100:.1f}%")
 
 
-def fixed_income_view():
-    """The Fixed Income fund on its own: holdings, rebalances, and both against its benchmark (AGG by default)."""
+FI_BLUE, FI_GOLD, FI_GREY = "#003366", "#C99700", "#9aa6b5"
+
+
+def _axis(**kw):
+    import altair as alt
+    return alt.Axis(labelColor="#556275", titleColor="#556275", gridColor="#e6ebf1", **kw)
+
+
+def page_fixed_income():
+    """The Fixed Income fund on its own: holdings over time, rebalances, and both against its benchmark."""
+    import altair as alt
     bench = fixedincome.benchmark()
-    st.caption(f"The Fixed Income portfolio holds bond ETFs and funds and changes them in rebalances rather than "
-               f"pitches, so it is kept apart from the stock pitches, votes and review flags. Returns are total returns "
-               f"(Yahoo adjusted closes, so distributions count) against **{bench}**. No weights are stored, so every "
-               f"figure is equal-weighted: each fund or trade counts the same. Changes under {trading.MINOR_PCT:g}% of a "
-               f"position (reinvested distributions) aren't counted as rebalances.")
+    ui.page_head("Fixed Income",
+                 f"The bond ETFs and funds the Fixed Income portfolio holds and its rebalances, measured against "
+                 f"<b>{bench}</b>. These are changed in rebalances rather than pitched, so they are kept apart from "
+                 f"the stock pitches, votes and review flags.", "Portfolio")
+    tr = fixedincome.trades()
+    hold = fixedincome.holdings_now()
+    stt = trading.status()
+    if not tr and not hold:
+        st.info("No Fixed Income data yet. An editor loads it in Library > Trading history > Load data (the trading "
+                "history workbook and the FactSet Weights exports).")
+        return
+    c1, c2 = st.columns([4, 1])
+    c1.caption(f"Holdings as of {hold[0]['as_of'] if hold else '?'}; trades {stt['start'] or '?'} to "
+               f"{stt['through'] or '?'} (month-end FactSet holdings). No weights are stored, so every figure is "
+               f"equal-weighted. Changes under {trading.MINOR_PCT:g}% of a position (reinvested distributions) "
+               f"aren't counted as rebalances.")
     if is_editor():
-        with st.popover(f"Benchmark: {bench}"):
+        with c2.popover(f"Benchmark: {bench}"):
             nb = st.text_input("Fixed Income benchmark ticker", value=bench, key="fi_bench")
             if st.button("Save", key="fi_bench_save") and nb.strip() and nb.strip().upper() != bench:
                 fixedincome.set_benchmark(nb)
                 st.rerun()
-    tr = fixedincome.trades()
-    hold = fixedincome.holdings_now()
-    if not tr and not hold:
-        st.write("No Fixed Income data loaded.")
-        return
+
+    rb0 = fixedincome.rebalances(None)
+    k = st.columns(4)
+    k[0].metric("Funds held now", len(hold))
+    k[1].metric("Funds held since " + (stt["start"] or "")[:4], len({p_["ticker"] for p_ in fixedincome.periods_for_chart()}))
+    k[2].metric("Rebalances", len(rb0))
+    k[3].metric("Last rebalance", rb0[0]["date"] if rb0 else "none")
+
+    # ---- holdings timeline (no prices needed)
+    st.subheader("Holdings over time")
+    per = fixedincome.periods_for_chart()
+    if per:
+        df = pd.DataFrame(per)
+        df["Status"] = df["held"].map({True: "Held now", False: "Sold"})
+        order = (df.sort_values(["held", "start"], ascending=[False, True])["ticker"].drop_duplicates().tolist())
+        bars = alt.Chart(df).mark_bar(cornerRadius=3, height=14).encode(
+            x=alt.X("start:T", title=None, axis=_axis(format="%Y", grid=True, tickCount="year")),
+            x2="end:T",
+            y=alt.Y("ticker:N", sort=order, title=None, axis=_axis(grid=False, labelOverlap=False)),
+            color=alt.Color("Status:N", scale=alt.Scale(domain=["Held now", "Sold"], range=[FI_BLUE, FI_GREY]),
+                            legend=alt.Legend(orient="top", title=None, labelColor="#14202e")),
+            tooltip=[alt.Tooltip("ticker:N", title="Ticker"), alt.Tooltip("fund:N", title="Fund"),
+                     alt.Tooltip("from_label:N", title="Held from"), alt.Tooltip("to_label:N", title="To")])
+        rules = alt.Chart(pd.DataFrame({"date": [r["date"] for r in rb0]})).mark_rule(
+            color=FI_GOLD, strokeDash=[4, 3], strokeWidth=1.5).encode(
+            x="date:T", tooltip=[alt.Tooltip("date:T", title="Rebalance (month ending)", format="%b %Y")])
+        st.altair_chart((rules + bars).properties(height=max(180, 26 * len(order))), use_container_width=True)
+        st.caption(f"Each bar is a position, from the month-end it first shows to the month-end it is gone. Gold "
+                   f"dashed lines are rebalance months. Positions held before {stt['start']} start at the left edge.")
+
+    st.divider()
     close = None
-    if st.toggle(f"Show returns vs. {bench} (downloads prices from Yahoo)", key="fi_perf"):
+    if st.toggle(f"Show returns vs. {bench} (downloads prices from Yahoo, a few seconds)", key="fi_perf"):
         tks, start = fixedincome.tickers_and_start()
         with st.spinner("Getting prices..."):
             close, err = _miss_ok(_perf_prices, tks, start)
         if err:
             st.warning(err)
-
-    st.subheader(f"Held now ({len(hold)})" + (f", as of {hold[0]['as_of']}" if hold else ""))
-    if close is not None:
+    if close is None:
+        st.caption("Turn on returns to see the portfolio, each fund and each rebalance against the benchmark.")
+    else:
         cv = fixedincome.current_vs_bench(close)
         m = st.columns(len(cv))
         for i, (name, v) in enumerate(cv.items()):
-            m[i].metric(f"{name}: holdings vs. {bench}", _pct(v["excess"]) or "n/a",
+            m[i].metric(f"{name}: today's funds vs. {bench}", _pct(v["excess"]) or "n/a",
                         help=f"Equal-weighted average of today's {v['n']} funds: {_pct(v['holdings'])}; "
                              f"{bench}: {_pct(v['bench'])}. As if today's funds were held the whole window.")
+
+        st.subheader(f"Equal-weighted holdings vs. {bench}, indexed to 100")
+        idx = fixedincome.portfolio_index(close)
+        if idx is not None and not idx.empty:
+            long = idx.reset_index().rename(columns={"index": "Date"})
+            long = long.rename(columns={long.columns[0]: "Date"}).melt("Date", var_name="Series", value_name="Index")
+            names = list(idx.columns)
+            lo, hi = float(long["Index"].min()), float(long["Index"].max())
+            pad = max((hi - lo) * 0.08, 1.0)
+            line = alt.Chart(long).mark_line(strokeWidth=2).encode(
+                x=alt.X("Date:T", title=None, axis=_axis(format="%b %Y", grid=False)),
+                y=alt.Y("Index:Q", title="Indexed to 100", scale=alt.Scale(domain=[lo - pad, hi + pad], zero=False),
+                        axis=_axis()),
+                color=alt.Color("Series:N", scale=alt.Scale(domain=names, range=[FI_BLUE, FI_GOLD]),
+                                legend=alt.Legend(orient="top", title=None, labelColor="#14202e", labelLimit=0)),
+                tooltip=[alt.Tooltip("Date:T", format="%b %d, %Y"), "Series:N", alt.Tooltip("Index:Q", format=".1f")])
+            rules = alt.Chart(pd.DataFrame({"date": [r["date"] for r in rb0]})).mark_rule(
+                color=FI_GREY, strokeDash=[4, 3]).encode(x="date:T")
+            st.altair_chart((rules + line).properties(height=320), use_container_width=True)
+            last = idx.iloc[-1]
+            st.caption(f"A reconstruction: an equal mix of whichever funds were held each day, not the portfolio's "
+                       f"actual return (real weights differ). Since {stt['start']}: holdings "
+                       f"{last.iloc[0] - 100:+.1f}%, {bench} {last.iloc[1] - 100:+.1f}%. Grey dashed lines are "
+                       f"rebalances.")
+
     hp = fixedincome.holding_periods(close)
-    rows_ = []
-    for r in hp:
-        if close is None and r["to"] != "held now":
-            continue
-        rows_.append({"Ticker": r["ticker"], "Fund": r["fund"], "Held from (month ending)": r["from"],
-                      "To": r["to"], "Fund return": _pct(r["fund_ret"]), f"{bench}": _pct(r["bench_ret"]),
-                      f"vs. {bench}": _pct(r["excess"]), "Fund / yr": _pct(r["fund_ann"]),
-                      f"{bench} / yr": _pct(r["bench_ann"])})
-    cur = [r for r in rows_ if r["To"] == "held now"]
-    past = [r for r in rows_ if r["To"] != "held now"]
-    drop = [] if close is not None else ["Fund return", bench, f"vs. {bench}", "Fund / yr", f"{bench} / yr", "To"]
-    if cur:
-        st.dataframe(pd.DataFrame(cur).drop(columns=drop + (["To"] if close is not None else [])), hide_index=True,
-                     width="stretch")
+    cur = [r for r in hp if r["to"] == "held now"]
+    st.subheader(f"Held now ({len(cur)})")
+    if close is not None:
+        bars = pd.DataFrame([{"Ticker": r["ticker"], "Fund": r["fund"], "vs": r["excess"], "From": r["from"],
+                              "Result": "Ahead of " + bench if (r["excess"] or 0) >= 0 else "Behind " + bench}
+                             for r in cur if r["excess"] is not None])
+        if not bars.empty:
+            ch = alt.Chart(bars).mark_bar(cornerRadius=3, height=16).encode(
+                x=alt.X("vs:Q", title=f"Return minus {bench} since bought", axis=_axis(format="+%")),
+                y=alt.Y("Ticker:N", sort="-x", title=None, axis=_axis(grid=False)),
+                color=alt.Color("Result:N", scale=alt.Scale(domain=[f"Ahead of {bench}", f"Behind {bench}"],
+                                                            range=[FI_BLUE, FI_GOLD]),
+                                legend=alt.Legend(orient="top", title=None, labelColor="#14202e")),
+                tooltip=["Ticker", "Fund", alt.Tooltip("From:N", title="Held from"),
+                         alt.Tooltip("vs:Q", format="+.1%", title=f"vs. {bench}")])
+            zero = alt.Chart(pd.DataFrame({"x": [0]})).mark_rule(color="#556275").encode(x="x:Q")
+            st.altair_chart((ch + zero).properties(height=max(140, 30 * len(bars))), use_container_width=True)
+    rows_ = [{"Ticker": r["ticker"], "Fund": r["fund"], "Held from (month ending)": r["from"],
+              "Fund return": _pct(r["fund_ret"]), bench: _pct(r["bench_ret"]), f"vs. {bench}": _pct(r["excess"]),
+              "Fund / yr": _pct(r["fund_ann"]), f"{bench} / yr": _pct(r["bench_ann"])} for r in cur]
+    if rows_:
+        df = pd.DataFrame(rows_)
+        if close is None:
+            df = df[["Ticker", "Fund", "Held from (month ending)"]]
+        st.dataframe(df, hide_index=True, width="stretch")
+    past = [r for r in hp if r["to"] != "held now"]
     if past:
-        with st.expander(f"Sold funds ({len(past)}): how they did while held"):
-            st.dataframe(pd.DataFrame(past), hide_index=True, width="stretch")
-            ex = [r["excess"] for r in hp if r["to"] != "held now" and r["excess"] is not None]
+        with st.expander(f"Sold funds ({len(past)})" + (": how they did while held" if close is not None else "")):
+            df = pd.DataFrame([{"Ticker": r["ticker"], "Fund": r["fund"], "Held from": r["from"], "To": r["to"],
+                                "Fund return": _pct(r["fund_ret"]), bench: _pct(r["bench_ret"]),
+                                f"vs. {bench}": _pct(r["excess"])} for r in past])
+            if close is None:
+                df = df[["Ticker", "Fund", "Held from", "To"]]
+            st.dataframe(df, hide_index=True, width="stretch")
+            ex = [r["excess"] for r in past if r["excess"] is not None]
             if ex:
                 st.caption(f"Average vs. {bench} while held: {_pct(sum(ex) / len(ex))} "
                            f"({sum(x > 0 for x in ex)} of {len(ex)} beat it).")
@@ -2218,14 +2306,21 @@ def fixed_income_view():
     rb = fixedincome.rebalances(close)
     st.subheader(f"Rebalances ({len(rb)})")
     if close is not None:
-        meas = [r for r in rb if r["edge"] is not None and r["months"] >= 12]
-        if meas:
-            avg = sum(r["edge"] for r in meas) / len(meas)
-            good = sum(r["edge"] > 0 for r in meas)
-            st.caption(f"**Rebalance edge** = for each change, the bought fund's return minus {bench}'s (or, for a "
-                       f"sale, {bench}'s minus the sold fund's) over the next 12 months, averaged. Above 0 means the "
-                       f"changes helped. Over the {len(meas)} rebalances at least a year old: average "
-                       f"{_pct(avg)}, {good} of {len(meas)} helped.")
+        edf = pd.DataFrame([{"Month": r["date"], "Edge": r["edge"], "Window": f"{r['months']} months",
+                             "Changes": f"{r['buys']} buy/add, {r['sells']} sell/trim",
+                             "Result": "Helped" if r["edge"] >= 0 else "Hurt"} for r in rb if r["edge"] is not None])
+        if not edf.empty:
+            ch = alt.Chart(edf).mark_bar(cornerRadius=3, size=36).encode(
+                x=alt.X("Month:N", title="Rebalance (month ending)", sort=None, axis=_axis(labelAngle=0, grid=False)),
+                y=alt.Y("Edge:Q", title=f"Edge vs. {bench}, next 12 months", axis=_axis(format="+%")),
+                color=alt.Color("Result:N", scale=alt.Scale(domain=["Helped", "Hurt"], range=[FI_BLUE, FI_GOLD]),
+                                legend=alt.Legend(orient="top", title=None, labelColor="#14202e")),
+                tooltip=["Month", "Changes", "Window", alt.Tooltip("Edge:Q", format="+.1%")])
+            zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color="#556275").encode(y="y:Q")
+            st.altair_chart((ch + zero).properties(height=260), use_container_width=True)
+        st.caption(f"**Edge** = for each change, the bought fund's return minus {bench}'s (or, for a sale, "
+                   f"{bench}'s minus the sold fund's) over the next 12 months (less for a recent rebalance), "
+                   f"averaged over the changes. Above 0 means the rebalance helped.")
     for r in rb:
         label = f"Month ending {r['date']}: {r['buys']} buy/add, {r['sells']} sell/trim"
         if close is not None and r["edge"] is not None:
@@ -3284,6 +3379,6 @@ def footer():
 # One upload of the library per page run, however many changes it made (pushed even if the run ends in st.rerun).
 with db.deferred_push():
     {"Search": page_search, "Stock page": page_stock, "Upload a pitch": page_upload, "Bulk upload": page_bulk,
-     "KPI report": page_report, "Review flags": page_review, "Trends": page_trends, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
+     "KPI report": page_report, "Review flags": page_review, "Trends": page_trends, "Fixed Income": page_fixed_income, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
      "Settings": page_settings}[page]()
 footer()
