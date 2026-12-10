@@ -56,12 +56,12 @@ def _drop_stale_pitchlib() -> None:
 
 _drop_stale_pitchlib()
 try:
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec, trading  # noqa: E402
 except (KeyError, ImportError, AttributeError):  # half-reloaded after an update: start the library modules fresh
     import sys as _sys
     for _n in _pitchlib_modules():
         _sys.modules.pop(_n, None)
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec, trading  # noqa: E402
 import time as _time  # noqa: E402
 for _m in _pitchlib_modules().values():
     if getattr(_m, "_aim_loaded", None) is None:
@@ -1087,6 +1087,24 @@ def peers_section(s):
                 open_button(x["ticker"], key=f"pl_{i}")
 
 
+def fund_trading(t: str):
+    """The stock's buys and sells from the FactSet holdings history (Library > Trading history)."""
+    rows_ = trading.timeline(t)
+    held = trading.held_tickers().get(t)
+    if not rows_ and not held:
+        return
+    stt = trading.status()
+    head = "Fund trading" + (f": held now in {held}" if held else (": not held now" if stt["holdings"] else ""))
+    with st.expander(head, expanded=False):
+        if rows_:
+            st.dataframe(pd.DataFrame(rows_), hide_index=True, width="stretch")
+        elif held:
+            st.write(f"Held since before {stt['start'] or 'the trading data starts'}, with no trades since.")
+        st.caption(f"Month-end FactSet holdings compared month to month (data {stt['start'] or '?'} to "
+                   f"{stt['through'] or '?'}; holdings as of {stt['holdings_as_of'] or '?'}). The trade happened "
+                   "sometime in the month shown.")
+
+
 def page_stock():
     stocks = db.all_stocks()
     if not stocks:
@@ -1181,6 +1199,7 @@ def page_stock():
                     f"Revisits ({len(revisits)})", "Peers", "Similar theses"])
     with tabs[0]:
         episode(s, all_p)
+        fund_trading(t)
 
     p = None
     if originals:
@@ -1745,8 +1764,8 @@ def page_library():
     if not stocks:
         st.info("Empty. Upload a pitch first.")
         return
-    names = (["Stocks", "Bulk edit pitches", "Auto-fill missing info", "Possible duplicates", "No longer public",
-              "Import AI files"] if is_editor() else ["Stocks"])
+    names = (["Stocks", "Trading history", "Bulk edit pitches", "Auto-fill missing info", "Possible duplicates",
+              "No longer public", "Import AI files"] if is_editor() else ["Stocks", "Trading history"])
     tabs = st.tabs(names)
     with tabs[0]:
         blanks = db.gaps()
@@ -1781,18 +1800,20 @@ def page_library():
         if pending:
             st.subheader(f"{len(pending)} pitch(es) without an AI pitch file")
             st.dataframe(pd.DataFrame(pending), hide_index=True)
+    with tabs[1]:
+        trading_tab()
     if not is_editor():
         st.caption("Editors can bulk edit pitches and import AI pitch files here.")
         return
-    with tabs[1]:
-        bulk_edit()
     with tabs[2]:
-        auto_fill()
+        bulk_edit()
     with tabs[3]:
-        duplicates_tab()
+        auto_fill()
     with tabs[4]:
-        not_public_tab()
+        duplicates_tab()
     with tabs[5]:
+        not_public_tab()
+    with tabs[6]:
         st.caption("Each file is matched to its pitch or revisit by ticker, type and date.")
         many = st.file_uploader("AI pitch files", type=["json", "txt"], accept_multiple_files=True, key="lib_ai")
         if st.button("Import them", disabled=not many):
@@ -1903,6 +1924,196 @@ def bulk_edit():
         st.session_state.be_ver = st.session_state.get("be_ver", 0) + 1
         st.success(f"Set {field} to {val} on {len(sel)} pitch(es).")
         st.rerun()
+
+
+def trading_tab():
+    """What the funds actually bought, held and sold (FactSet holdings via the Trading History Explorer)."""
+    stt = trading.status()
+    st.caption("From month-end FactSet holdings, compared month to month by the AIM Trading History Explorer (another "
+               "AIM 4330 group's Project 5). Only the month and the kind of trade are kept: no share counts, weights "
+               "or prices (FactSet data is licensed). A trade shown for a month-end happened sometime during that "
+               "month.")
+    if stt["trades"] or stt["holdings"]:
+        held_txt = ", ".join(f"{h['portfolio']} {h['n']}" for h in stt["holdings"]) or "none loaded"
+        st.markdown(f"**Trades:** {stt['trades']} from {stt['start'] or '?'} to {stt['through'] or '?'}  \n"
+                    f"**Held now** (as of {stt['holdings_as_of'] or '?'}): {held_txt}")
+        if stt["stale"]:
+            st.warning(f"The holdings files are more than {trading.STALE_DAYS} days old. An editor should load the "
+                       "latest FactSet Weights exports.")
+    else:
+        st.info("No trading data yet." + (" Load it below." if is_editor() else " An editor loads it here."))
+    if st.session_state.get("tr_msg"):
+        st.success(st.session_state.pop("tr_msg"))
+    for w_ in st.session_state.pop("tr_warn", []):
+        st.warning(w_)
+
+    views = ["Trades", "Fixed Income rebalances"]
+    if is_editor():
+        views = ["Load data", "Votes from trades", "Matching"] + views
+    view = st.radio("Show", views, horizontal=True, key="tr_view", label_visibility="collapsed")
+
+    if view == "Load data":
+        st.markdown("**1. Trades:** `Master_Trading_History.xlsx` (sheet *Adjusted trades*) or its trades CSV. "
+                    "Replaces the trades of each portfolio in the file.")
+        f = st.file_uploader("Trading history workbook or CSV", type=["xlsx", "csv"], key="tr_file")
+        st.markdown("**2. Held now:** the latest FactSet *Weights* export for each portfolio (Small Cap, International, "
+                    "Fixed Income). Names with a portfolio weight above 0 count as held; benchmark-only rows are "
+                    "skipped. Add a Ticker column to the export if you can (names are matched otherwise). Replaces "
+                    "that portfolio's holdings.")
+        hf = st.file_uploader("FactSet Weights exports", type=["xlsx"], accept_multiple_files=True, key="tr_hold")
+        if st.button("Load", type="primary", disabled=not (f or hf)):
+            msgs = []
+            with db.deferred_push():
+                try:
+                    if f:
+                        r = trading.import_trades(trading.read_trades(f.name, f.getvalue()))
+                        sk = ", ".join(f"{v} {k}" for k, v in r["skipped"].items())
+                        msgs.append(f"{r['trades']} trades for {', '.join(r['portfolios'])}"
+                                    + (f" (skipped {sk})" if sk else "")
+                                    + (f"; {r['unmatched']} with no ticker, see Matching" if r["unmatched"] else ""))
+                    for h_ in hf or []:
+                        r = trading.import_holdings(trading.read_holdings(h_.name, h_.getvalue()))
+                        msgs.append(f"{r['portfolio']}: {r['held']} held as of {r['as_of']}"
+                                    + (f"; {len(r['unmatched'])} names not matched, see Matching" if r["unmatched"] else ""))
+                        if r.get("warning"):
+                            st.session_state.setdefault("tr_warn", []).append(r["warning"])
+                    trading.rematch()
+                except ValueError as e:
+                    st.error(str(e))
+                    msgs = []
+            if msgs:
+                db.log(who(), "loaded trading history", None, "; ".join(msgs))
+                st.session_state.tr_msg = "Loaded. " + "; ".join(msgs) + "."
+                st.cache_data.clear()
+                st.rerun()
+        on = db.get_settings("held_source").get("held_source", "trading") != "votes"
+        new_on = st.toggle("Use the holdings files for the held list (Review flags, KPI report)", value=on,
+                           key="tr_src", help="Off: a stock counts as held when its latest pitch was voted Added and "
+                                              "no later revisit dropped it.")
+        if new_on != on:
+            db.set_settings({"held_source": "trading" if new_on else "votes"})
+            st.rerun()
+
+    elif view == "Votes from trades":
+        sugg, conf = trading.review_votes()
+        st.caption(f"A pitch counts as **Added** when the fund opened a new position in that portfolio within "
+                   f"{trading.VOTE_WINDOW_DAYS // 30} months after the pitch, and **Not added** when it didn't (once "
+                   f"the data covers those months). A pitch from before the data starts is Added if the stock was "
+                   f"already held then. A revisit counts as **Dropped** if the stock was sold out within "
+                   f"{trading.VOTE_WINDOW_DAYS // 30} months. Only Unknown or blank votes are filled; votes already "
+                   f"recorded are never changed.")
+        st.subheader(f"Suggested votes ({len(sugg)})")
+        if sugg:
+            df = pd.DataFrame(sugg)
+            df.insert(0, "Save", True)
+            df["suggest"] = [("Kept" if v == "Yes" else "Dropped") if k == "revisit" else
+                             ("Added" if v == "Yes" else "Not added") for v, k in zip(df["suggest"], df["kind"])]
+            ed = st.data_editor(df[["Save", "ticker", "name", "kind", "portfolio", "pitch_date", "vote", "suggest", "why"]],
+                                hide_index=True, width="stretch", key="tr_sugg",
+                                disabled=["ticker", "name", "kind", "portfolio", "pitch_date", "vote", "suggest", "why"],
+                                column_config={"ticker": "Ticker", "name": "Company", "kind": "Type",
+                                               "portfolio": "Portfolio", "pitch_date": "Date", "vote": "Vote now",
+                                               "suggest": "From trades", "why": "Evidence"})
+            pick = [sugg[i]["pitch_id"] for i in ed.index[ed["Save"]]]
+            if st.button(f"Save {len(pick)} vote(s)", type="primary", disabled=not pick):
+                n = trading.apply_votes(pick, sugg, who())
+                st.session_state.tr_msg = f"Saved {n} vote(s) from the trading history."
+                st.cache_data.clear()
+                st.rerun()
+        else:
+            st.write("Nothing to fill.")
+        st.subheader(f"Conflicts ({len(conf)})")
+        st.caption("A recorded vote the trades disagree with. Nothing is changed: open the stock and fix the vote, "
+                   "or leave it if the trades are misleading (a re-pitch, a buy for another reason).")
+        if conf:
+            st.dataframe(pd.DataFrame(conf)[["ticker", "name", "kind", "portfolio", "pitch_date", "vote", "suggest", "why"]]
+                         .rename(columns={"ticker": "Ticker", "name": "Company", "kind": "Type", "portfolio": "Portfolio",
+                                          "pitch_date": "Date", "vote": "Vote now", "suggest": "Trades say (Yes = added/kept)",
+                                          "why": "Evidence"}), hide_index=True, width="stretch")
+            c1, c2 = st.columns([3, 1])
+            t_ = c1.selectbox("Open a stock", sorted({c_["ticker"] for c_ in conf}), key="tr_conf_open")
+            with c2:
+                st.write("")
+                open_button(t_, key="tr_conf_btn", label="Open")
+
+    elif view == "Matching":
+        um = trading.unmatched()
+        st.caption("FactSet rows with no ticker: old identifiers, SEDOL/CUSIP codes, or names in the holdings file "
+                   "that aren't in the trades or the library. Type the Yahoo ticker (as in the library) and save; "
+                   "leave blank to ignore. Old FactSet suffixes (SUPN.1) and library company names are matched "
+                   "automatically.")
+        if not um:
+            st.success("Everything is matched.")
+        else:
+            df = pd.DataFrame(um)
+            df["ticker"] = ""
+            ed = st.data_editor(df[["where", "portfolio", "factset", "security", "rows", "ticker"]], hide_index=True,
+                                width="stretch", key="tr_match",
+                                disabled=["where", "portfolio", "factset", "security", "rows"],
+                                column_config={"where": "From", "portfolio": "Portfolio", "factset": "FactSet ID",
+                                               "security": "Name", "rows": "Rows", "ticker": "Ticker"})
+            if st.button("Save matches", type="primary"):
+                n = 0
+                with db.deferred_push():
+                    for i, r in ed.iterrows():
+                        if str(r["ticker"]).strip():
+                            trading.set_match(um[i]["key"], str(r["ticker"]))
+                            n += 1
+                st.session_state.tr_msg = f"Saved {n} match(es)."
+                st.rerun()
+        if st.button("Match everything again", help="After uploading new pitches or changing tickers."):
+            n = trading.rematch()
+            st.session_state.tr_msg = f"Re-matched: {n} row(s) changed."
+            st.rerun()
+
+    elif view == "Trades":
+        tr = [r for r in trading.trades() if r["portfolio"] != trading.FIXED_INCOME]
+        if not tr:
+            st.write("No trades loaded.")
+            return
+        lib = {s_["ticker"] for s_ in db.all_stocks()}
+        df = pd.DataFrame(tr)
+        c1, c2, c3 = st.columns(3)
+        ports = c1.multiselect("Portfolio", sorted(df["portfolio"].unique()), key="tr_ports", placeholder="All")
+        acts = c2.multiselect("Trade", list(trading.ACTIONS.values()), key="tr_acts", placeholder="All")
+        q = c3.text_input("Ticker or name", key="tr_q")
+        df["Trade"] = df["action"].map(trading.ACTIONS)
+        df["In library"] = df["ticker"].isin(lib).map({True: "Yes", False: ""})
+        if ports:
+            df = df[df["portfolio"].isin(ports)]
+        if acts:
+            df = df[df["Trade"].isin(acts)]
+        if q.strip():
+            ql = q.strip().lower()
+            df = df[df["ticker"].fillna("").str.lower().str.contains(ql, regex=False)
+                    | df["security"].fillna("").str.lower().str.contains(ql, regex=False)]
+        out = df[["date", "portfolio", "ticker", "security", "Trade", "In library", "note"]].sort_values(
+            "date", ascending=False).rename(columns={"date": "Month ending", "portfolio": "Portfolio", "ticker": "Ticker",
+                                                     "security": "Company", "note": "Note"})
+        st.caption(f"{len(out)} trades. Click a column header to sort.")
+        st.dataframe(out, hide_index=True, width="stretch")
+        st.download_button("Download CSV", out.to_csv(index=False).encode(), "aim_trades.csv", "text/csv")
+
+    elif view == "Fixed Income rebalances":
+        st.caption("The Fixed Income portfolio holds bond ETFs and funds, changed in rebalances rather than pitched, "
+                   "so it is kept apart from the stock pitches, votes and review flags.")
+        tr = trading.trades(portfolio=trading.FIXED_INCOME)
+        hold = [h for h in trading.held_now(include_fixed_income=True) if h["portfolio"] == trading.FIXED_INCOME]
+        if hold:
+            st.markdown(f"**Held now** (as of {hold[0]['as_of']}): "
+                        + ", ".join(f"{h['security']}" + (f" ({h['ticker']})" if h["ticker"] else "") for h in hold))
+        if not tr:
+            st.write("No Fixed Income trades loaded.")
+            return
+        by = {}
+        for r in tr:
+            by.setdefault(r["date"], []).append(r)
+        for d in sorted(by, reverse=True):
+            rs = by[d]
+            with st.expander(f"Month ending {d}: {len(rs)} change(s)"):
+                st.dataframe(pd.DataFrame([{"Ticker": r["ticker"] or r["raw_ticker"], "Fund": r["security"],
+                                            "Trade": trading.ACTIONS.get(r["action"], r["action"])} for r in rs]),
+                             hide_index=True, width="stretch")
 
 
 def not_public_tab():
@@ -2812,8 +3023,15 @@ def page_review():
     th = review.thresholds()
     hs = review.holdings()
     if not hs:
-        st.info("No held stocks yet. A stock counts once its latest pitch vote is Added.")
+        st.info("No held stocks yet. A stock counts once its latest pitch vote is Added, or once an editor loads "
+                "the FactSet holdings files (Library > Trading history).")
         return
+    if trading.use_for_holdings():
+        stt_ = trading.status()
+        st.caption(f"Held list from the FactSet holdings files as of {stt_['holdings_as_of']} (Library > Trading "
+                   "history); held names not in the library are left out.")
+        if stt_["stale"]:
+            st.warning(f"The holdings files are more than {trading.STALE_DAYS} days old; the held list may be out of date.")
     with st.spinner(f"Getting prices for {len(hs)} held stocks and their benchmarks..."):
         close, err = _review_prices(hs)
     if err:
@@ -2822,7 +3040,8 @@ def page_review():
     c = review.counts(res)
     as_of = max((r["last_date"] for r in res if r["last_date"]), default=dt.date.today().isoformat())
     m = st.columns(5)
-    m[0].metric("Held stocks", c["held"], help="Latest pitch voted Added and not dropped by a later revisit.")
+    m[0].metric("Held stocks", c["held"], help="In the latest FactSet holdings files, if loaded; else latest pitch "
+                                               "voted Added and not dropped by a later revisit.")
     m[1].metric(f"Serious review ({th['ips_serious_pts']:g}+ pts)", c["serious"])
     m[2].metric(f"Review ({th['ips_review_pts']:g}+ pts)", c["review"])
     m[3].metric(f"Past PT ({th['pt_past_pct']:g}%+)", c["past_pt"])

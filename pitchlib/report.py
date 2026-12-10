@@ -28,6 +28,18 @@ _SUFFIXES = re.compile(r"[,.]?\s+(inc|incorporated|corp|corporation|co|company|l
 
 # ---------------------------------------------------------------- which stocks
 def holdings() -> list[dict]:
+    """The stocks the funds hold. From the latest FactSet holdings files when an editor has loaded them (Library >
+    Trading history), else from votes: stocks whose most recent original pitch was added (Added = Yes) and not
+    dropped by a later revisit (Kept = No)."""
+    from . import trading
+    if trading.use_for_holdings():
+        held = trading.held_tickers()
+        lib = {s["ticker"]: s for s in db.rows("SELECT ticker, name FROM stocks")}
+        return [{"ticker": t, "name": lib[t]["name"], "portfolio": port} for t, port in sorted(held.items()) if t in lib]
+    return holdings_by_vote()
+
+
+def holdings_by_vote() -> list[dict]:
     """Stocks whose most recent original pitch was added (Added = Yes) and not dropped by a later revisit (Kept = No)."""
     return db.rows(
         """SELECT s.ticker, s.name, p.portfolio FROM stocks s

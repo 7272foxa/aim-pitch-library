@@ -1,7 +1,7 @@
 """IPS review triggers (course Project 12) and price-target flags for the stocks the fund holds.
 
-Which stocks: those the fund added (report.holdings(): the latest original pitch was voted Added and no later revisit
-dropped it). Older pitches with no vote record were marked Added when the stock is in the portfolio today, so this
+Which stocks: report.holdings(): today's FactSet holdings files when loaded (Library > Trading history), else those
+the fund added (the latest original pitch was voted Added and no later revisit dropped it). Older pitches with no vote record were marked Added when the stock is in the portfolio today, so this
 is the current holdings list. Competition pitches and stocks marked no longer public are left out.
 
 IPS review trigger: the stock trails its fund benchmark (International: ACWX, Small Cap: IWM, set in Settings) by
@@ -60,7 +60,9 @@ def describe(th: dict[str, float]) -> str:
 def holdings(only: str | None = None) -> list[dict]:
     """One row per held stock: the pitch that got it added, its benchmark, and the latest price target.
     With `only`, just that ticker (empty if it isn't held)."""
-    keep = {h["ticker"] for h in report.holdings()}
+    held = report.holdings()
+    keep = {h["ticker"] for h in held}
+    held_port = {h["ticker"]: h["portfolio"] for h in held}
     if only:
         keep &= {only.upper()}
     gone = db.not_public()
@@ -80,8 +82,9 @@ def holdings(only: str | None = None) -> list[dict]:
                     and (r["pitch_date"] or r["created_at"] or "") >= start):
                 pt, pt_cur, pt_from = r["price_target"], r["price_target_currency"], f"revisit {r['pitch_date'] or ''}".strip()
                 break
+        port = held_port.get(t) or orig["portfolio"] or ""
         out.append({"ticker": t, "name": s.get("name") or "", "currency": s.get("currency"),
-                    "portfolio": orig["portfolio"] or "", "benchmark": bench.get(orig["portfolio"] or "", ""),
+                    "portfolio": port, "benchmark": bench.get(port, ""),
                     "pitch_id": orig["id"], "pitch_date": orig["pitch_date"], "price_at_pitch": orig["price_at_pitch"],
                     "recommendation": orig["recommendation"], "pt": pt, "pt_currency": pt_cur, "pt_from": pt_from})
     return out

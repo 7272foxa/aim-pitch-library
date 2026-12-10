@@ -862,6 +862,8 @@ def rename_ticker(old: str, new: str) -> str:
         c.execute("DELETE FROM stock_sector_etf WHERE ticker=?", (old,))
         c.execute("DELETE FROM stocks WHERE ticker=?", (old,))
     reindex_ticker(new)
+    from . import trading
+    trading.rename(old, new)
     return "merged" if merged else "renamed"
 
 
