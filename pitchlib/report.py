@@ -473,6 +473,23 @@ def send(pdf: bytes, week_of: str, to: list[str], overview: str = "") -> None:
     msg.set_content((overview + "\n\n" if overview else "") +
                     "The full report is attached as a PDF.\n\nSent by the AIM Pitch Library.")
     msg.add_attachment(pdf, maintype="application", subtype="pdf", filename=f"AIM_KPI_report_{week_of}.pdf")
+    _smtp(msg)
+
+
+def send_pdf(pdf: bytes, filename: str, subject: str, body: str, to: list[str]) -> None:
+    """Email any PDF (e.g. the IPS review report) from the club account."""
+    e = email_settings()
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = e["user"]
+    msg["To"] = ", ".join(to)
+    msg.set_content(body + "\n\nSent by the AIM Pitch Library.")
+    msg.add_attachment(pdf, maintype="application", subtype="pdf", filename=filename)
+    _smtp(msg)
+
+
+def _smtp(msg: EmailMessage) -> None:
+    e = email_settings()
     if e["port"] == 465:
         with smtplib.SMTP_SSL(e["host"], e["port"], timeout=30) as s:
             s.login(e["user"], e["password"])

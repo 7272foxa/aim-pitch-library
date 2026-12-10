@@ -186,6 +186,7 @@ def init() -> None:
         for name, bench in DEFAULT_COMPETITIONS:
             c.execute("INSERT OR IGNORE INTO portfolios(name, benchmark, type) VALUES (?, ?, 'competition')", (name, bench))
         _ensure_sector_tables(c)
+        _ensure_settings(c)
 
 
 @contextmanager
@@ -309,6 +310,35 @@ def _ensure_sector_tables(c=None) -> None:
         c.executemany("INSERT INTO sector_etfs(portfolio, sector, etf) VALUES (?, ?, ?)",
                       [(pf, sec, etf) for pf, m in DEFAULT_SECTOR_ETFS.items() for sec, etf in m.items()])
     _sector_ok[0] = True
+
+
+_settings_ok = [False]
+
+
+def _ensure_settings(c=None) -> None:
+    """Key/value table for editable app settings (added Dec 2026, e.g. the IPS review thresholds). Created lazily,
+    because the running app may predate it."""
+    if _settings_ok[0] and c is None:
+        return
+    if c is None:
+        with connect() as c2:
+            _ensure_settings(c2)
+        return
+    c.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT)")
+    _settings_ok[0] = True
+
+
+def get_settings(prefix: str = "") -> dict[str, str]:
+    _ensure_settings()
+    return {r["key"]: r["value"] for r in rows("SELECT * FROM app_settings WHERE key LIKE ?", (prefix + "%",))}
+
+
+def set_settings(values: dict[str, object]) -> None:
+    """Writing a row also saves an upgraded library (with the new table) to Supabase."""
+    _ensure_settings()
+    with connect() as c:
+        c.executemany("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?, ?)",
+                      [(k, str(v)) for k, v in values.items()])
 
 
 def sector_etf_map() -> dict[str, dict[str, str]]:

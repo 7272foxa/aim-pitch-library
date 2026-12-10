@@ -56,12 +56,12 @@ def _drop_stale_pitchlib() -> None:
 
 _drop_stale_pitchlib()
 try:
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, search, ui, sec  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec  # noqa: E402
 except (KeyError, ImportError, AttributeError):  # half-reloaded after an update: start the library modules fresh
     import sys as _sys
     for _n in _pitchlib_modules():
         _sys.modules.pop(_n, None)
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, search, ui, sec  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec  # noqa: E402
 import time as _time  # noqa: E402
 for _m in _pitchlib_modules().values():
     if getattr(_m, "_aim_loaded", None) is None:
@@ -100,7 +100,7 @@ def who() -> str:
 
 
 EDIT_PAGES = ["Upload a pitch", "Bulk upload", "Settings"]
-ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "KPI report", "Trends", "AI prompts", "Library",
+ALL_PAGES = ["Search", "Stock page", "Upload a pitch", "Bulk upload", "KPI report", "Review flags", "Trends", "AI prompts", "Library",
              "Activity", "Settings"]
 PAGES = [p_ for p_ in ALL_PAGES if is_editor() or p_ not in EDIT_PAGES]
 
@@ -1110,7 +1110,7 @@ def page_stock():
         ui.chip(f"{len(originals)} pitch{'es' if len(originals) != 1 else ''}", "accent"),
         ui.chip(f"{len(revisits)} revisit{'s' if len(revisits) != 1 else ''}", "warn") if revisits else "",
         ui.chip(db.listing_label(s), "bad") if s.get("listing_status") else "",
-    ]))
+    ] + review_chips(t, s)))
     if not s.get("website") and not s.get("listing_status"):
         _inf, _ = c_info(t)
         if _inf.get("website"):
@@ -1122,6 +1122,7 @@ def page_stock():
                 f'{ui.esc(s["name"] or t)} <span class="aim-tk" style="font-size:18px;color:var(--muted)">{ui.esc(t)}</span></h1></div></div>'
                 f'<div class="aim-chips" style="margin-bottom:12px">{chips}</div>', unsafe_allow_html=True)
     listing_banner(s)
+    review_banner(t, s)
     _miss = db.gaps().get(t)
     if _miss:
         st.warning("**Missing information:** " + ", ".join(_miss) + "."
@@ -2248,6 +2249,7 @@ def page_settings():
             db.log(who(), f"added/updated {typ.lower()}", None, f"{n} vs {bm}")
             st.rerun()
     sector_etf_settings()
+    review_settings()
     st.subheader("AI step")
     st.write("The library calls no AI service and needs no API key. Students make the AI pitch file in their own "
              "chatbot with the prompts on the **AI prompts** page (stored in the `prompts/` folder; edit them there).")
@@ -2666,6 +2668,232 @@ def c_report_pdf(rid, path, pack_json, summary_json):
     return pdf
 
 
+# ================================================================== IPS REVIEW FLAGS
+def _review_prices(hs: list[dict]):
+    tks, start = review.tickers_and_start(hs)
+    return _miss_ok(_perf_prices, tks, start)
+
+
+_RV_MEMO: dict = {}  # per page run (the script reruns top to bottom)
+
+
+def _stock_review(t: str) -> dict | None:
+    """This stock's IPS / price-target check, if the fund holds it (prices cached for 6 hours)."""
+    memo = _RV_MEMO
+    if t not in memo:
+        hs = review.holdings(t)
+        if not hs:
+            memo[t] = None
+        else:
+            close, _ = _review_prices(hs)
+            memo[t] = review.evaluate(hs[0], close) if close is not None else None
+    return memo[t]
+
+
+def review_chips(t: str, s: dict) -> list[str]:
+    if s.get("listing_status"):
+        return []
+    r = _stock_review(t)
+    if not r:
+        return []
+    out = []
+    if r["ips"]:
+        w = r["periods"][r["worst"]]
+        out.append(ui.chip(f"⚠ IPS {review.IPS_WORDS[r['ips']].lower()}: {w['excess'] * 100:+.0f} pts vs "
+                           f"{r['benchmark']} ({review.worst_name(r).lower()})", "bad" if r["ips"] == 2 else "warn"))
+    if r["pt_check"]:
+        out.append(ui.chip("Check price target"))
+    elif r["pt_level"]:
+        out.append(ui.chip(f"🎯 {review.PT_WORDS[r['pt_level']]}: {r['pt_gap'] * 100:+.0f}% vs target",
+                           "bad" if r["pt_level"] == 2 else "warn"))
+    return out
+
+
+def review_banner(t: str, s: dict) -> None:
+    if s.get("listing_status"):
+        return
+    r = _stock_review(t)
+    if not r or not (r["ips"] or r["pt_level"] or r["pt_check"]):
+        return
+    lines = []
+    if r["ips"]:
+        cells = " · ".join(f"{n}: **{r['periods'][n]['excess'] * 100:+.1f}**" + ("*" if r["periods"][n]["since_pitch"] else "")
+                           for n in review.PERIODS if r["periods"].get(n) and r["periods"][n]["excess"] is not None)
+        lines.append(f"**IPS {review.IPS_WORDS[r['ips']].lower()}.** {review.why(r)}. Points vs. {r['benchmark']}: {cells}.")
+    if r["pt_check"]:
+        lines.append(f"**Check the price target:** {r['pt_check']}.")
+    elif r["pt_level"]:
+        lines.append(f"**{review.PT_WORDS[r['pt_level']]}.** Latest price {fmt_price(r['price'])} is {review.pt_line(r)}: "
+                     "the pitch's upside is used up. Revisit the thesis, raise the target, or trim/sell.")
+    box = st.error if r["ips"] == 2 else st.warning
+    box("  \n".join(lines) + "  \nSee **Review flags** for all held stocks.", icon="🚩")
+
+
+def _pct_cell(p: dict | None) -> str:
+    if not p or p["excess"] is None:
+        return "<td class='n' style='color:var(--muted)'>n/a</td>"
+    tone = {2: "var(--bad)", 1: "var(--warn)"}.get(p["level"], "var(--fg)")
+    return (f"<td class='n' style='color:{tone};font-weight:{600 if p['level'] else 400}'>"
+            f"{p['excess'] * 100:+.1f}{'*' if p['since_pitch'] else ''}</td>")
+
+
+def _tk_link(t: str) -> str:
+    return f"<b class='aim-tk' style='color:var(--mu-blue)'>{ui.esc(t)}</b>"
+
+
+def _review_table(rs: list[dict], flags: bool = True) -> str:
+    head = "".join(f"<th class='n'>{n}</th>" for n in review.PERIODS)
+    body = []
+    for r in rs:
+        flag = ui.chip(review.IPS_WORDS[r["ips"]], "bad" if r["ips"] == 2 else "warn") if r["ips"] else ""
+        if r["pt_level"]:
+            flag += " " + ui.chip(f"🎯 {review.PT_WORDS[r['pt_level']]}", "warn")
+        sub = review.why(r) if r["ips"] else "; ".join(r["notes"])
+        body.append(f"<tr>{'<td>' + flag + '</td>' if flags else ''}<td>{_tk_link(r['ticker'])}</td>"
+                    f"<td>{ui.esc(r['name'])}<div class='s'>{ui.esc(sub)}</div></td>"
+                    f"<td>{ui.esc(r['portfolio'])}<div class='s'>vs {ui.esc(r['benchmark'] or 'n/a')}</div></td>"
+                    f"<td>{ui.esc(r['pitch_date'] or 'n/a')}</td>"
+                    + "".join(_pct_cell(r["periods"].get(n)) for n in review.PERIODS) + "</tr>")
+    return ("<table class='aim-rv'><thead><tr>" + ("<th>Flag</th>" if flags else "") + "<th>Ticker</th><th>Company</th>"
+            "<th>Fund</th><th>Pitched</th>" + head + "</tr></thead><tbody>" + "".join(body) + "</tbody></table>")
+
+
+def _pt_table(rs: list[dict]) -> str:
+    body = []
+    for r in rs:
+        if r["pt_check"]:
+            flag, gap = ui.chip("Check PT"), "<td class='n' style='color:var(--muted)'>check</td>"
+        else:
+            flag = ui.chip(review.PT_WORDS[r["pt_level"]], "bad" if r["pt_level"] == 2 else "warn")
+            gap = (f"<td class='n' style='font-weight:600;color:{'var(--bad)' if r['pt_level'] == 2 else 'var(--warn)'}'>"
+                   f"{r['pt_gap'] * 100:+.0f}%</td>")
+        note = r["pt_check"] or (f"target from the {r['pt_from']}" + (" (downside target)" if r.get("pt_down") else ""))
+        body.append(f"<tr><td>{flag}</td><td>{_tk_link(r['ticker'])}</td><td>{ui.esc(r['name'])}</td>"
+                    f"<td class='n'>{fmt_price(r['price'])}</td><td class='n'>{fmt_price(r['pt'], r.get('pt_currency'))}</td>"
+                    f"{gap}<td><div class='s'>{ui.esc(note)}</div></td></tr>")
+    return ("<table class='aim-rv'><thead><tr><th>Flag</th><th>Ticker</th><th>Company</th><th class='n'>Price</th>"
+            "<th class='n'>Target</th><th class='n'>Past target by</th><th>Note</th></tr></thead><tbody>"
+            + "".join(body) + "</tbody></table>")
+
+
+RV_CSS = """<style>.aim-rv{width:100%;border-collapse:collapse;font-size:14px;margin:4px 0 10px}
+.aim-rv th{font-size:12px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}
+.aim-rv td{border-bottom:1px solid var(--line);padding:7px 8px;vertical-align:top}
+.aim-rv .n{text-align:right;white-space:nowrap} .aim-rv .s{font-size:12px;color:var(--muted);margin-top:2px}
+.aim-rv a{text-decoration:none;color:var(--mu-blue)}</style>"""
+
+
+def page_review():
+    ui.page_head("Review flags",
+                 "Course Project 12: held stocks that trail their fund benchmark by the Investment Policy Statement's "
+                 "review thresholds, and held stocks at or past their price target (a possible sell or trim).", "Portfolio")
+    th = review.thresholds()
+    hs = review.holdings()
+    if not hs:
+        st.info("No held stocks yet. A stock counts once its latest pitch vote is Added.")
+        return
+    with st.spinner(f"Getting prices for {len(hs)} held stocks and their benchmarks..."):
+        close, err = _review_prices(hs)
+    if err:
+        st.warning(err)
+    res = review.run(close, hs, th)
+    c = review.counts(res)
+    as_of = max((r["last_date"] for r in res if r["last_date"]), default=dt.date.today().isoformat())
+    m = st.columns(5)
+    m[0].metric("Held stocks", c["held"], help="Latest pitch voted Added and not dropped by a later revisit.")
+    m[1].metric(f"Serious review ({th['ips_serious_pts']:g}+ pts)", c["serious"])
+    m[2].metric(f"Review ({th['ips_review_pts']:g}+ pts)", c["review"])
+    m[3].metric(f"Past PT ({th['pt_past_pct']:g}%+)", c["past_pt"])
+    m[4].metric("At PT", c["at_pt"])
+    st.caption(f"Prices to {as_of} (Yahoo adjusted closes, so dividends count). " + review.describe(th)
+               + (" Change the thresholds in **Settings**." if is_editor() else ""))
+
+    a, b, e = st.columns(3)
+    pdf = review.build_pdf(res, th, as_of)
+    a.download_button("Download report (PDF)", pdf, file_name=f"AIM_IPS_review_{as_of}.pdf", mime="application/pdf",
+                      type="primary", width="stretch")
+    b.download_button("Download table (CSV)", pd.DataFrame(review.table(res)).to_csv(index=False).encode(),
+                      file_name=f"AIM_IPS_review_{as_of}.csv", mime="text/csv", width="stretch")
+    if is_editor():
+        with e.popover("Email the report", width="stretch"):
+            if not report.email_ready():
+                st.caption("Email isn't set up. Add SMTP_USER and SMTP_PASSWORD (the club Gmail and its app password) "
+                           "to the app's secrets.")
+            else:
+                to = st.text_area("Send to (comma separated)", report.email_settings()["to"], key="rv_to")
+                if st.button("Send now", type="primary", key="rv_send"):
+                    rcpt = report.parse_recipients(to)
+                    if not rcpt:
+                        st.error("Enter at least one email address.")
+                    else:
+                        body = (f"{c['serious']} serious review, {c['review']} review, {c['past_pt']} past price target, "
+                                f"{c['at_pt']} at price target, out of {c['held']} held stocks (prices to {as_of}).")
+                        try:
+                            report.send_pdf(pdf, f"AIM_IPS_review_{as_of}.pdf", f"AIM IPS review triggers, {as_of}", body, rcpt)
+                        except Exception as ex:  # noqa: BLE001
+                            st.error(f"Sending failed: {ex}")
+                        else:
+                            db.log(who(), "emailed IPS review report", None, f"{as_of} to {len(rcpt)} recipient(s)")
+                            st.success(f"Sent to {len(rcpt)} recipient(s).")
+
+    st.markdown(RV_CSS, unsafe_allow_html=True)
+    st.subheader("IPS review triggers")
+    st.caption("Stock return minus its fund benchmark's, in percentage points, over each window ending on the latest "
+               "close. * = held for less than the window, so measured from the pitch date.")
+    flagged = [r for r in res if r["ips"]]
+    if flagged:
+        st.markdown(_review_table(flagged), unsafe_allow_html=True)
+    else:
+        st.success(f"No held stock trails its benchmark by {th['ips_review_pts']:g} points or more over any window.")
+
+    st.subheader("At or past the price target")
+    st.caption("Latest close vs. the latest price target (a revisit's target replaces the pitch's). Past the target "
+               "means the pitch's upside is used up: revisit the thesis, raise the target, or trim/sell.")
+    pts = sorted([r for r in res if r["pt_level"] or r["pt_check"]], key=lambda r: (bool(r["pt_check"]), -(r["pt_gap"] or 0)))
+    if pts:
+        st.markdown(_pt_table(pts), unsafe_allow_html=True)
+    else:
+        st.success("No held stock has reached its price target.")
+
+    st.selectbox("Open a stock page", [r["ticker"] for r in res], index=None, key="rv_pt_open",
+                 format_func=lambda x: f"{x} · {next((r['name'] for r in res if r['ticker'] == x), '')}",
+                 placeholder="Pick a held stock to open its page…", on_change=_rv_open_pick)
+
+    rest = [r for r in res if not r["ips"]]
+    with st.expander(f"All other held stocks ({len(rest)}): no IPS trigger"):
+        if rest:
+            st.markdown(_review_table(rest, flags=False), unsafe_allow_html=True)
+    no_pt = [r["ticker"] for r in res if not r.get("pt")]
+    if no_pt:
+        st.caption(f"No price target on file for: {', '.join(no_pt)} (add it under Pitch details).")
+
+
+def _rv_open_pick():
+    t = st.session_state.get("rv_pt_open")
+    st.session_state.rv_pt_open = None
+    if t:
+        go_stock(t)
+
+
+def review_settings() -> None:
+    st.subheader("Review flags (IPS thresholds and price target)")
+    th = review.thresholds()
+    st.caption("Used on the **Review flags** page, the stock page badge and the review report.")
+    with st.form("rv_th"):
+        a, b, c, d = st.columns(4)
+        v1 = a.number_input("IPS review: trails benchmark by (pts)", 1.0, 100.0, th["ips_review_pts"], 1.0)
+        v2 = b.number_input("Serious review: trails by (pts)", 1.0, 100.0, th["ips_serious_pts"], 1.0)
+        v3 = c.number_input("At PT: price past target by (%)", -50.0, 100.0, th["pt_reached_pct"], 1.0)
+        v4 = d.number_input("Past PT: price past target by (%)", -50.0, 200.0, th["pt_past_pct"], 1.0)
+        if st.form_submit_button("Save thresholds"):
+            if v2 < v1 or v4 < v3:
+                st.error("The stronger threshold must be at least the first one.")
+            else:
+                review.save_thresholds({"ips_review_pts": v1, "ips_serious_pts": v2, "pt_reached_pct": v3, "pt_past_pct": v4})
+                db.log(who(), "changed review thresholds", None, f"IPS {v1:g}/{v2:g} pts, PT {v3:g}/{v4:g}%")
+                st.success("Saved.")
+
+
 # ================================================================== ACTIVITY
 def page_activity():
     st.header("Activity")
@@ -2688,6 +2916,6 @@ def footer():
 # One upload of the library per page run, however many changes it made (pushed even if the run ends in st.rerun).
 with db.deferred_push():
     {"Search": page_search, "Stock page": page_stock, "Upload a pitch": page_upload, "Bulk upload": page_bulk,
-     "KPI report": page_report, "Trends": page_trends, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
+     "KPI report": page_report, "Review flags": page_review, "Trends": page_trends, "AI prompts": page_prompts, "Library": page_library, "Activity": page_activity,
      "Settings": page_settings}[page]()
 footer()

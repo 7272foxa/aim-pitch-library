@@ -14,6 +14,11 @@ added, lists each growth driver and risk with the KPIs that track them (current 
 searches Google News and Yahoo Finance for news on each KPI, and builds a PDF (optionally emailed). An optional
 step adds supports/challenges flags: copy the news pack into any chatbot with the report prompt and upload the reply.
 
+**Review flags** (course Project 12) lists every held stock that trails its fund benchmark (ACWX / IWM) by the
+Investment Policy Statement's review thresholds, 15 points (review) or 25 points (serious review), over 3 months,
+year to date, 1 year or since the pitch, plus held stocks at or 10%+ past their latest price target. It downloads
+as a PDF/CSV report (or emails it), and the stock page shows a badge. Thresholds are editable in Settings.
+
 ## What you need
 
 1. **Python 3.10 or newer** (python.org; on Windows tick "Add Python to PATH" during install).
