@@ -207,11 +207,17 @@ def c_peers(industry_key, t):
 
 
 # ------------------------------------------------------------------ navigation helpers
+# The URL names the page so a refresh stays put: ?page=review-flags, and ?ticker=PUK for a stock page
+# (so shared stock links work). Search, the home page, has no parameters.
+PAGE_SLUG = {p_: p_.lower().replace(" ", "-") for p_ in ALL_PAGES}
+SLUG_PAGE = {v: k for k, v in PAGE_SLUG.items()}
 if "page" not in st.session_state:
     qp = st.query_params
-    st.session_state.page = "Stock page" if qp.get("ticker") else "Search"
     if qp.get("ticker"):  # a shared link to a stock page opens that stock
+        st.session_state.page = "Stock page"
         st.session_state.ticker = qp.get("ticker").upper()
+    else:
+        st.session_state.page = SLUG_PAGE.get((qp.get("page") or "").lower(), "Search")
 if st.session_state.page not in PAGES:
     st.session_state.page = "Search"
 if "nav" not in st.session_state:
@@ -288,6 +294,13 @@ with st.container(key="topbar"):
             _editor_box()
 
 page = st.session_state.page
+# Keep the URL in step with the page (the stock page sets its own ?ticker=). Only touches the URL when it differs.
+if page != "Stock page":
+    _want = {} if page == "Search" else {"page": PAGE_SLUG[page]}
+    if st.query_params.to_dict() != _want:
+        st.query_params.from_dict(_want)
+elif "page" in st.query_params:
+    del st.query_params["page"]
 
 
 # ================================================================== AI pitch file helpers
@@ -1147,7 +1160,8 @@ def page_stock():
     t = nav_pick.selectbox("Stock", tickers, index=i,
                            format_func=lambda x: f"{x} · {next((s['name'] for s in stocks if s['ticker'] == x), '') or ''}")
     st.session_state.ticker = t
-    st.query_params["ticker"] = t
+    if st.query_params.get("ticker") != t:
+        st.query_params["ticker"] = t
     s = db.stock(t)
     all_p = db.pitches_for(t)
     originals = [p for p in all_p if p["kind"] == "pitch"]
