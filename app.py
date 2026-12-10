@@ -1087,6 +1087,15 @@ def peers_section(s):
                 open_button(x["ticker"], key=f"pl_{i}")
 
 
+def fund_chip(t: str) -> str:
+    """'Held now' / 'Sold' / 'Not held' from the trading history (separate from the vote)."""
+    fs = trading.fund_status(t)
+    if not fs:
+        return ""
+    tone = {"Held now": "good", "Sold": "warn"}.get(fs["status"], "")
+    return ui.chip(f"Fund: {fs['status']}", tone)
+
+
 def fund_trading(t: str):
     """The stock's buys and sells from the FactSet holdings history (Library > Trading history)."""
     rows_ = trading.timeline(t)
@@ -1094,7 +1103,8 @@ def fund_trading(t: str):
     if not rows_ and not held:
         return
     stt = trading.status()
-    head = "Fund trading" + (f": held now in {held}" if held else (": not held now" if stt["holdings"] else ""))
+    fs = trading.fund_status(t) or {}
+    head = "Fund trading" + (f": {fs['status'].lower()} ({fs['detail']})" if fs else "")
     with st.expander(head, expanded=False):
         if rows_:
             st.dataframe(pd.DataFrame(rows_), hide_index=True, width="stretch")
@@ -1138,6 +1148,7 @@ def page_stock():
         ui.chip(f"{len(originals)} pitch{'es' if len(originals) != 1 else ''}", "accent"),
         ui.chip(f"{len(revisits)} revisit{'s' if len(revisits) != 1 else ''}", "warn") if revisits else "",
         ui.chip(db.listing_label(s), "bad") if s.get("listing_status") else "",
+        fund_chip(t),
     ] + review_chips(t, s)))
     if not s.get("website") and not s.get("listing_status"):
         _inf, _ = c_info(t)
@@ -1773,8 +1784,12 @@ def page_library():
         df["n_original"] = df["n_original"].fillna(0).astype(int)
         df["missing"] = [", ".join(blanks.get(t_, [])) for t_ in df["ticker"]]
         df["status"] = [db.listing_label(s_) or "Trading" for s_ in stocks]
+        fstat = trading.fund_status_all()
+        df["fund"] = [fstat.get(t_, {}).get("status", "") for t_ in df["ticker"]]
         df.columns = ["Ticker", "Company", "Sector", "Industry", "Portfolio(s)", "Times pitched", "Pitches + revisits",
-                      "Latest date", "Missing information", "Status"]
+                      "Latest date", "Missing information", "Status", "Fund status"]
+        if not fstat:
+            df = df.drop(columns=["Fund status"])
         pdates = db.rows("SELECT ticker, pitch_date FROM pitches")
         f1, f2 = st.columns([1.4, 2])
         lterms = f1.multiselect("Pitched in", trends.term_options([r_["pitch_date"] for r_ in pdates]), key="lib_terms",
@@ -1949,7 +1964,7 @@ def trading_tab():
 
     views = ["Trades", "Fixed Income rebalances"]
     if is_editor():
-        views = ["Load data", "Votes from trades", "Matching"] + views
+        views = ["Load data", "Owned, not in library", "Votes from trades", "Matching"] + views
     view = st.radio("Show", views, horizontal=True, key="tr_view", label_visibility="collapsed")
 
     if view == "Load data":
@@ -1993,6 +2008,41 @@ def trading_tab():
         if new_on != on:
             db.set_settings({"held_source": "trading" if new_on else "votes"})
             st.rerun()
+
+    elif view == "Owned, not in library":
+        miss = trading.missing_from_library()
+        st.caption("Stocks the funds hold today, or bought and later sold since the trading data starts, with no pitch "
+                   "in the library. Everything the fund owned was pitched at some point, so each can be added as an "
+                   "original pitch voted **Added**, with the date, analysts, target and files left blank (they show "
+                   "up under missing information). Name, sector and industry come from Yahoo. Sector and other ETFs "
+                   "are left unticked: they are rebalancing positions, not pitches.")
+        if not miss:
+            st.success("Every stock the funds owned is in the library.")
+        else:
+            df = pd.DataFrame(miss)
+            df.insert(0, "Add", ~df["etf"])
+            df["first_bought"] = df["first_bought"].fillna("before " + (trading.status()["start"] or "the data"))
+            df["sold"] = df["sold"].fillna("")
+            df["etf"] = df["etf"].map({True: "ETF", False: ""})
+            only = st.radio("Show", ["All", "Held now", "Sold"], horizontal=True, key="tr_miss_f")
+            if only != "All":
+                df = df[df["status"] == only]
+            ed = st.data_editor(df[["Add", "ticker", "security", "portfolio", "status", "etf", "first_bought", "sold"]],
+                                hide_index=True, width="stretch", key=f"tr_miss_{only}",
+                                disabled=["ticker", "security", "portfolio", "status", "etf", "first_bought", "sold"],
+                                column_config={"ticker": "Ticker", "security": "Name (FactSet)", "portfolio": "Portfolio",
+                                               "status": "Fund status", "etf": "Type",
+                                               "first_bought": "Bought (month ending)", "sold": "Sold out (month ending)"})
+            pick = [miss[i] for i in ed.index[ed["Add"]]]
+            st.caption(f"{len(df)} shown, {len(pick)} ticked.")
+            if st.button(f"Add {len(pick)} stock(s) to the library", type="primary", disabled=not pick):
+                with st.spinner("Adding, with company details from Yahoo..."):
+                    done = trading.add_missing(pick, who())
+                trading.rematch()
+                st.session_state.tr_msg = (f"Added {len(done)} stock(s) as Added pitches with blank details: "
+                                           + ", ".join(done) + ".")
+                st.cache_data.clear()
+                st.rerun()
 
     elif view == "Votes from trades":
         sugg, conf = trading.review_votes()

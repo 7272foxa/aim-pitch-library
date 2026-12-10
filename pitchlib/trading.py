@@ -334,14 +334,11 @@ def read_holdings(name: str, data: bytes) -> dict:
             tv = r[tcol] if tcol is not None and tcol < len(r) else None
             if isinstance(tv, str) and tv.strip() and tv.strip() != "--":
                 tick[nm.strip()] = tv.strip().upper()
-    # The report date (top of the sheet) is the as-of date. FactSet's footer "Portfolio Holdings As Of Date" can be
-    # older (seen: International 01-DEC-2023 on a 07-DEC-2026 report whose names match the Nov 2026 trades), so it
-    # is only reported back as a warning.
+    # The report date (top of the sheet) is the as-of date. FactSet's footer "Portfolio Holdings As Of Date" can show
+    # an older date (International 01-DEC-2023 on a 07-DEC-2026 report); Allan confirmed the export is current, so
+    # the footer is only a fallback.
     as_of = as_of or footer or dt.date.today().isoformat()
     warn = None
-    if footer and (dt.date.fromisoformat(as_of) - dt.date.fromisoformat(footer)).days > STALE_DAYS:
-        warn = (f"FactSet's footer says the {port} holdings are as of {footer}, older than the report date {as_of}. "
-                "Check the names against the latest trades.")
     return {"portfolio": port, "as_of": as_of, "held": held, "tickers": tick, "warning": warn}
 
 
@@ -602,6 +599,105 @@ def apply_votes(pitch_ids: list[int], suggestions: list[dict], who: str) -> int:
             db.log(who, "vote from trading history", s["ticker"], f"{s['pitch_date']}: {s['suggest']} ({s['why']})")
             n += 1
     return n
+
+
+ETF_NAME = r"\bETF\b|\biShares\b|\bVanguard\b|\bSPDR\b|\bInvesco\b|\bFund\b|\bTrust\b.*\bIndex\b"
+
+
+def is_etf(name: str | None) -> bool:
+    return bool(re.search(ETF_NAME, name or "", re.I))
+
+
+def fund_status_all() -> dict[str, dict]:
+    """Library ticker -> {'status': 'Held now' | 'Sold' | 'Not held', 'detail'} from the trades and today's holdings
+    (equity funds only). Separate from the vote: a stock voted Added and later sold stays Added and shows Sold here.
+    Empty when no trading data is loaded."""
+    if not has_data():
+        return {}
+    st_ = status()
+    start = _month(st_.get("start")) if st_.get("start") else "the data starts"
+    held = held_tickers()
+    last: dict[str, dict] = {}
+    for r in db.rows("SELECT ticker, portfolio, date, action FROM fund_trades WHERE ticker IS NOT NULL AND portfolio <> ? "
+                     "ORDER BY date", (FIXED_INCOME,)):
+        last[r["ticker"]] = r
+    out = {}
+    for t in [r["ticker"] for r in db.rows("SELECT ticker FROM stocks")]:
+        if t in held:
+            out[t] = {"status": "Held now", "detail": f"in {held[t]}"}
+        elif t in last:
+            r = last[t]
+            out[t] = {"status": "Sold", "detail": f"{r['portfolio']}, sold out by the month ending {r['date']}"
+                      if r["action"] == "exit" else f"{r['portfolio']}, last trade {r['date']}"}
+        else:
+            out[t] = {"status": "Not held", "detail": f"never held since {start}"}
+    return out
+
+
+def fund_status(ticker: str) -> dict | None:
+    return fund_status_all().get(ticker)
+
+
+def missing_from_library() -> list[dict]:
+    """Stocks the equity funds hold today, or bought and sold since the trading data starts, that have no pitch in
+    the library. Everything the fund owned was pitched at some point (Allan), so these can be added as an Added pitch
+    with the details left blank. [{ticker, security, portfolio, as_of, etf, first_bought, status}]"""
+    lib = {s["ticker"] for s in db.rows("SELECT DISTINCT ticker FROM pitches")}
+    out, seen = [], set()
+    for h in held_now():
+        if not h["ticker"] or h["ticker"] in lib or h["ticker"] in seen:
+            continue
+        seen.add(h["ticker"])
+        runs = positions(h["ticker"]).get(h["portfolio"], [])
+        cur = runs[-1] if runs else None
+        out.append({"ticker": h["ticker"], "security": h["security"], "portfolio": h["portfolio"], "as_of": h["as_of"],
+                    "etf": is_etf(h["security"]), "first_bought": (cur or {}).get("opened"), "status": "Held now",
+                    "sold": None})
+    for r in db.rows("SELECT ticker, portfolio, MAX(security) AS security, MIN(date) AS first, MAX(date) AS last "
+                     "FROM fund_trades WHERE ticker IS NOT NULL AND portfolio <> ? GROUP BY ticker, portfolio",
+                     (FIXED_INCOME,)):
+        if r["ticker"] in lib or r["ticker"] in seen:
+            continue
+        seen.add(r["ticker"])
+        runs = positions(r["ticker"]).get(r["portfolio"], [])
+        out.append({"ticker": r["ticker"], "security": r["security"], "portfolio": r["portfolio"], "as_of": None,
+                    "etf": is_etf(r["security"]), "first_bought": runs[0]["opened"] if runs else r["first"],
+                    "status": "Sold", "sold": r["last"]})
+    return out
+
+
+def add_missing(items: list[dict], who: str, lookup: bool = True) -> list[str]:
+    """Add each owned stock as an original pitch voted Added, with no date or files. With `lookup`, the company
+    name, sector and industry come from Yahoo (FactSet's name if Yahoo has none). Returns tickers added."""
+    from . import ingest
+    st_ = status()
+    added = []
+    with db.deferred_push():
+        for it in items:
+            t = it["ticker"]
+            if db.one("SELECT 1 AS x FROM pitches WHERE ticker=?", (t,)):
+                continue
+            if lookup:
+                try:
+                    ingest.ensure_stock(t)
+                except Exception:  # Yahoo down: keep FactSet's name
+                    pass
+            s = db.stock(t)
+            if not s or not (s.get("name") or "").strip():
+                db.upsert_stock(t, name=it["security"])
+            pid = db.create_pitch(t, "pitch", it["portfolio"], None, "Yes")
+            since = (f"position opened in the month ending {it['first_bought']}" if it.get("first_bought")
+                     else f"held since before {st_.get('start') or 'the trading data starts'}")
+            if it.get("status") == "Sold":
+                note = (f"Added from the trading history: owned in {it['portfolio']}, {since}, sold out by the month "
+                        f"ending {it.get('sold')}.")
+            else:
+                note = f"Added from the FactSet holdings of {it['as_of']}: held in {it['portfolio']}, {since}."
+            db.update_pitch(pid, extraction_status="skipped", notes=note + " Pitch details and files not on file yet.")
+            db.reindex(pid)
+            db.log(who, "added held stock from holdings", t, f"{it['portfolio']} ({it['security']})")
+            added.append(t)
+    return added
 
 
 def timeline(ticker: str) -> list[dict]:
