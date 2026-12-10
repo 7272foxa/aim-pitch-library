@@ -400,7 +400,7 @@ def page_search():
     sort_opts = (["Most relevant"] if q else []) + ["Pitch date: newest first", "Pitch date: oldest first",
                                                      "Ticker: A to Z", "Ticker: Z to A"]
     sort = d2.selectbox("Sort", sort_opts, label_visibility="collapsed", key=f"sort_{bool(q)}")
-    e1, e2, e3, _ = st.columns(4)
+    e1, e2, e3, e4 = st.columns(4)
     multi = e1.checkbox("Pitched more than once", help="Only stocks with two or more original pitches.")
     blanks = db.gaps()
     only_blank = e2.checkbox(f"Missing information ({len(blanks)})",
@@ -412,6 +412,12 @@ def page_search():
     only_flag = e3.checkbox(f"Review flags ({len(flagged)})",
                             help="Only held stocks with an IPS review trigger (trailing the fund benchmark by the "
                                  "review threshold) or at / past their price target. Details on the Review flags page.")
+    held_now = {h["ticker"] for h in report.holdings()}
+    only_held = e4.checkbox(f"In the portfolio now ({len(held_now)})",
+                            help="Only stocks the funds hold today: from the latest FactSet holdings files when an editor "
+                                 "has loaded them (Library > Trading history), otherwise stocks whose latest pitch was "
+                                 "voted Added and not dropped by a revisit.")
+    fstat = trading.fund_status_all()
     res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind,
                         th or None, None if added == "All" else added)
     n_orig = {x["ticker"]: x["n_original"] or 0 for x in db.all_stocks()}
@@ -421,6 +427,8 @@ def page_search():
         res = [r for r in res if r["ticker"] in blanks]
     if only_flag:
         res = [r for r in res if r["ticker"] in flagged]
+    if only_held:
+        res = [r for r in res if r["ticker"] in held_now]
     if terms:
         res = [r for r in res if trends.in_terms(r["pitch_date"], terms)]
     if sort.startswith("Pitch date"):
@@ -445,6 +453,9 @@ def page_search():
                                           ui.chip(f"Pitched {n_orig[r['ticker']]}×", "warn")
                                           if n_orig.get(r["ticker"], 0) > 1 else "",
                                           ui.chip(db.listing_label(gone[r["ticker"]]), "bad") if r["ticker"] in gone else "",
+                                          ui.chip(f"Fund: {fstat[r['ticker']]['status']}",
+                                                  {"Held now": "good", "Sold": "warn"}.get(fstat[r["ticker"]]["status"], ""))
+                                          if r["ticker"] in fstat else "",
                                           f'<span class="aim-chip bad" title="Missing: {ui.esc(", ".join(blanks[r["ticker"]]))}">'
                                           f'⚠ Missing {len(blanks[r["ticker"]])}</span>' if r["ticker"] in blanks else ""]
                                          + (review_chips(r["ticker"], r=flags[r["ticker"]]) if r["ticker"] in flags else [])))
