@@ -34,7 +34,8 @@ VOTE_WINDOW_DAYS = 120       # a new position opened within this many days after
 STALE_DAYS = 45              # holdings older than this get a warning
 FIXED_INCOME = "Fixed Income"
 ACTIONS = {"new": "Bought (new position)", "add": "Added shares", "trim": "Trimmed", "exit": "Sold (exited)",
-           "split": "Split only"}
+           "split": "Split only", "minor": "Small change (reinvested distribution or fraction)"}
+MINOR_PCT = 2.0              # a change under this % of an open position is reinvestment or rounding, not a decision
 
 _ok = [False]
 
@@ -55,7 +56,7 @@ CREATE TABLE IF NOT EXISTS fund_trades (
     date TEXT NOT NULL,          -- month-end snapshot where the change shows
     raw_ticker TEXT,             -- as FactSet wrote it (SUPN.1, B1XH82...)
     security TEXT,
-    action TEXT NOT NULL,        -- new | add | trim | exit | split
+    action TEXT NOT NULL,        -- new | add | trim | exit | split | minor (under MINOR_PCT of the position)
     held_before INTEGER DEFAULT 0,  -- 1 if the position existed at the previous snapshot
     note TEXT,
     ticker TEXT                  -- library / Yahoo ticker it is matched to
@@ -255,6 +256,8 @@ def import_trades(df: pd.DataFrame) -> dict:
             action = "new"
         elif end <= 0 < prev:
             action = "exit"
+        elif abs(end - prev) / prev * 100 < MINOR_PCT:
+            action = "minor"  # monthly reinvested distributions (VWEHX) or a fractional share sold (TSCDY 1184.211 -> 1184)
         elif end > prev:
             action = "add"
         elif end < prev:

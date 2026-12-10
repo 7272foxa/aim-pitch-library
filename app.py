@@ -56,12 +56,12 @@ def _drop_stale_pitchlib() -> None:
 
 _drop_stale_pitchlib()
 try:
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec, trading  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec, trading, fixedincome  # noqa: E402
 except (KeyError, ImportError, AttributeError):  # half-reloaded after an update: start the library modules fresh
     import sys as _sys
     for _n in _pitchlib_modules():
         _sys.modules.pop(_n, None)
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec, trading  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec, trading, fixedincome  # noqa: E402
 import time as _time  # noqa: E402
 for _m in _pitchlib_modules().values():
     if getattr(_m, "_aim_loaded", None) is None:
@@ -2125,7 +2125,10 @@ def trading_tab():
         df = pd.DataFrame(tr)
         c1, c2, c3 = st.columns(3)
         ports = c1.multiselect("Portfolio", sorted(df["portfolio"].unique()), key="tr_ports", placeholder="All")
-        acts = c2.multiselect("Trade", list(trading.ACTIONS.values()), key="tr_acts", placeholder="All")
+        acts = c2.multiselect("Trade", list(trading.ACTIONS.values()), key="tr_acts",
+                              placeholder="All but small changes",
+                              help="Small changes (under 2% of the position: reinvested distributions, fractional "
+                                   "shares) are hidden unless picked here.")
         q = c3.text_input("Ticker or name", key="tr_q")
         df["Trade"] = df["action"].map(trading.ACTIONS)
         df["In library"] = df["ticker"].isin(lib).map({True: "Yes", False: ""})
@@ -2133,6 +2136,8 @@ def trading_tab():
             df = df[df["portfolio"].isin(ports)]
         if acts:
             df = df[df["Trade"].isin(acts)]
+        else:
+            df = df[df["action"] != "minor"]
         if q.strip():
             ql = q.strip().lower()
             df = df[df["ticker"].fillna("").str.lower().str.contains(ql, regex=False)
@@ -2145,25 +2150,97 @@ def trading_tab():
         st.download_button("Download CSV", out.to_csv(index=False).encode(), "aim_trades.csv", "text/csv")
 
     elif view == "Fixed Income rebalances":
-        st.caption("The Fixed Income portfolio holds bond ETFs and funds, changed in rebalances rather than pitched, "
-                   "so it is kept apart from the stock pitches, votes and review flags.")
-        tr = trading.trades(portfolio=trading.FIXED_INCOME)
-        hold = [h for h in trading.held_now(include_fixed_income=True) if h["portfolio"] == trading.FIXED_INCOME]
-        if hold:
-            st.markdown(f"**Held now** (as of {hold[0]['as_of']}): "
-                        + ", ".join(f"{h['security']}" + (f" ({h['ticker']})" if h["ticker"] else "") for h in hold))
-        if not tr:
-            st.write("No Fixed Income trades loaded.")
-            return
-        by = {}
-        for r in tr:
-            by.setdefault(r["date"], []).append(r)
-        for d in sorted(by, reverse=True):
-            rs = by[d]
-            with st.expander(f"Month ending {d}: {len(rs)} change(s)"):
-                st.dataframe(pd.DataFrame([{"Ticker": r["ticker"] or r["raw_ticker"], "Fund": r["security"],
-                                            "Trade": trading.ACTIONS.get(r["action"], r["action"])} for r in rs]),
-                             hide_index=True, width="stretch")
+        fixed_income_view()
+
+
+def _pct(x, signed: bool = True) -> str:
+    return "" if x is None or pd.isna(x) else (f"{x * 100:+.1f}%" if signed else f"{x * 100:.1f}%")
+
+
+def fixed_income_view():
+    """The Fixed Income fund on its own: holdings, rebalances, and both against its benchmark (AGG by default)."""
+    bench = fixedincome.benchmark()
+    st.caption(f"The Fixed Income portfolio holds bond ETFs and funds and changes them in rebalances rather than "
+               f"pitches, so it is kept apart from the stock pitches, votes and review flags. Returns are total returns "
+               f"(Yahoo adjusted closes, so distributions count) against **{bench}**. No weights are stored, so every "
+               f"figure is equal-weighted: each fund or trade counts the same. Changes under {trading.MINOR_PCT:g}% of a "
+               f"position (reinvested distributions) aren't counted as rebalances.")
+    if is_editor():
+        with st.popover(f"Benchmark: {bench}"):
+            nb = st.text_input("Fixed Income benchmark ticker", value=bench, key="fi_bench")
+            if st.button("Save", key="fi_bench_save") and nb.strip() and nb.strip().upper() != bench:
+                fixedincome.set_benchmark(nb)
+                st.rerun()
+    tr = fixedincome.trades()
+    hold = fixedincome.holdings_now()
+    if not tr and not hold:
+        st.write("No Fixed Income data loaded.")
+        return
+    close = None
+    if st.toggle(f"Show returns vs. {bench} (downloads prices from Yahoo)", key="fi_perf"):
+        tks, start = fixedincome.tickers_and_start()
+        with st.spinner("Getting prices..."):
+            close, err = _miss_ok(_perf_prices, tks, start)
+        if err:
+            st.warning(err)
+
+    st.subheader(f"Held now ({len(hold)})" + (f", as of {hold[0]['as_of']}" if hold else ""))
+    if close is not None:
+        cv = fixedincome.current_vs_bench(close)
+        m = st.columns(len(cv))
+        for i, (name, v) in enumerate(cv.items()):
+            m[i].metric(f"{name}: holdings vs. {bench}", _pct(v["excess"]) or "n/a",
+                        help=f"Equal-weighted average of today's {v['n']} funds: {_pct(v['holdings'])}; "
+                             f"{bench}: {_pct(v['bench'])}. As if today's funds were held the whole window.")
+    hp = fixedincome.holding_periods(close)
+    rows_ = []
+    for r in hp:
+        if close is None and r["to"] != "held now":
+            continue
+        rows_.append({"Ticker": r["ticker"], "Fund": r["fund"], "Held from (month ending)": r["from"],
+                      "To": r["to"], "Fund return": _pct(r["fund_ret"]), f"{bench}": _pct(r["bench_ret"]),
+                      f"vs. {bench}": _pct(r["excess"]), "Fund / yr": _pct(r["fund_ann"]),
+                      f"{bench} / yr": _pct(r["bench_ann"])})
+    cur = [r for r in rows_ if r["To"] == "held now"]
+    past = [r for r in rows_ if r["To"] != "held now"]
+    drop = [] if close is not None else ["Fund return", bench, f"vs. {bench}", "Fund / yr", f"{bench} / yr", "To"]
+    if cur:
+        st.dataframe(pd.DataFrame(cur).drop(columns=drop + (["To"] if close is not None else [])), hide_index=True,
+                     width="stretch")
+    if past:
+        with st.expander(f"Sold funds ({len(past)}): how they did while held"):
+            st.dataframe(pd.DataFrame(past), hide_index=True, width="stretch")
+            ex = [r["excess"] for r in hp if r["to"] != "held now" and r["excess"] is not None]
+            if ex:
+                st.caption(f"Average vs. {bench} while held: {_pct(sum(ex) / len(ex))} "
+                           f"({sum(x > 0 for x in ex)} of {len(ex)} beat it).")
+
+    rb = fixedincome.rebalances(close)
+    st.subheader(f"Rebalances ({len(rb)})")
+    if close is not None:
+        meas = [r for r in rb if r["edge"] is not None and r["months"] >= 12]
+        if meas:
+            avg = sum(r["edge"] for r in meas) / len(meas)
+            good = sum(r["edge"] > 0 for r in meas)
+            st.caption(f"**Rebalance edge** = for each change, the bought fund's return minus {bench}'s (or, for a "
+                       f"sale, {bench}'s minus the sold fund's) over the next 12 months, averaged. Above 0 means the "
+                       f"changes helped. Over the {len(meas)} rebalances at least a year old: average "
+                       f"{_pct(avg)}, {good} of {len(meas)} helped.")
+    for r in rb:
+        label = f"Month ending {r['date']}: {r['buys']} buy/add, {r['sells']} sell/trim"
+        if close is not None and r["edge"] is not None:
+            label += f"  |  edge {_pct(r['edge'])} over {r['months']} mo"
+        with st.expander(label):
+            df = pd.DataFrame([{"Ticker": l["ticker"], "Fund": l["fund"], "Trade": l["trade"],
+                                f"Fund next {r['months']} mo": _pct(l["fund_ret"]),
+                                f"vs. {bench}": _pct(l["excess"]),
+                                "Helped?": "" if l["helped"] is None else ("Yes" if l["helped"] else "No")}
+                               for l in r["legs"]])
+            if close is None:
+                df = df[["Ticker", "Fund", "Trade"]]
+            else:
+                st.caption(f"{bench} over the same {r['months']} months: {_pct(r['bench_ret'])}.")
+            st.dataframe(df, hide_index=True, width="stretch")
 
 
 def not_public_tab():
