@@ -385,7 +385,8 @@ def page_search():
                          help="Based on the vote on the stock's latest pitch.",
                          format_func=lambda k: {"Yes": "Added", "No": "Not added", "Unknown": "Vote unknown"}.get(k, k))
     counts = db.theme_counts()
-    d1, d4, d2, d3 = st.columns([2.2, 1.6, 1.4, 1.2])
+    # Row 2 sits on the same 4-column grid as row 1: driver type spans two columns, then semester and sort.
+    d1, d4, d2 = st.columns([2, 1, 1])
     terms = d4.multiselect("Semester or school year",
                            trends.term_options([r_["pitch_date"] for r_ in db.rows("SELECT pitch_date FROM pitches")]),
                            placeholder="Semester / school year", label_visibility="collapsed", key="s_terms",
@@ -398,15 +399,16 @@ def page_search():
     sort_opts = (["Most relevant"] if q else []) + ["Pitch date: newest first", "Pitch date: oldest first",
                                                      "Ticker: A to Z", "Ticker: Z to A"]
     sort = d2.selectbox("Sort", sort_opts, label_visibility="collapsed", key=f"sort_{bool(q)}")
-    multi = d3.checkbox("Pitched more than once", help="Only stocks with two or more original pitches.")
+    e1, e2, e3, _ = st.columns(4)
+    multi = e1.checkbox("Pitched more than once", help="Only stocks with two or more original pitches.")
     blanks = db.gaps()
-    only_blank = d3.checkbox(f"Missing information ({len(blanks)})",
+    only_blank = e2.checkbox(f"Missing information ({len(blanks)})",
                              help="Only stocks with blank fields: company name, sector or industry, or on the latest "
                                   "pitch the date, portfolio, price target, recommendation, analysts, summary, "
                                   "documents or AI pitch file. A vote of Unknown is not counted as missing.")
     flags = _all_reviews()
     flagged = {t for t, r_ in flags.items() if r_["ips"] or r_["pt_level"]}
-    only_flag = d3.checkbox(f"Review flags ({len(flagged)})",
+    only_flag = e3.checkbox(f"Review flags ({len(flagged)})",
                             help="Only held stocks with an IPS review trigger (trailing the fund benchmark by the "
                                  "review threshold) or at / past their price target. Details on the Review flags page.")
     res = search.search(q, None if pf == "All" else pf, None if sec == "All" else sec, None if kind == "All" else kind,
