@@ -1873,6 +1873,20 @@ BULK_FIELDS = {  # label -> (column, choices or None for free text)
 }
 
 
+HELD_HELP = ("Reference only, not editable. Held now = in the portfolio today; Sold = held at some point since the "
+             "trading data starts, not now; Not held = never held. From the trading history and FactSet holdings "
+             "(Library > Trading history); without them, from the votes (Held now or Not held only).")
+
+
+def _held_label(ticker: str, fstat: dict, held_now: dict) -> str:
+    """Fund status for the bulk-edit table: Held now (portfolio) / Sold / Not held."""
+    if ticker in held_now:
+        return "Held now" + (f" ({held_now[ticker]})" if held_now[ticker] else "")
+    if fstat:
+        return fstat.get(ticker, {}).get("status", "") or "Not held"
+    return "Not held"
+
+
 def bulk_edit():
     """Edit many pitches at once: change cells in the table, or tick rows and set one field for all of them."""
     st.caption("Filter the list, then either select rows and set one field for all of them (or delete them), or "
@@ -1903,7 +1917,10 @@ def bulk_edit():
     if not rows:
         st.info("No pitches match.")
         return
+    fstat = trading.fund_status_all()
+    held_now = {h["ticker"]: h.get("portfolio") or "" for h in report.holdings()}
     orig = pd.DataFrame([{"Select": False, "id": r["id"], "Ticker": r["ticker"], "Company": r["name"] or "",
+                          "Fund status": _held_label(r["ticker"], fstat, held_now),
                           "Type": r["kind"], "Pitch date": r["pitch_date"] or "", "Portfolio": r["portfolio"] or "",
                           "Added?": "n/a (competition)" if r["portfolio"] in comps else
                           (r["added"] if r["added"] in ("Yes", "No") else "Unknown"),
@@ -1918,13 +1935,15 @@ def bulk_edit():
                    "the box in the header selects all rows shown.")
         ev = st.dataframe(shown, hide_index=True, width="stretch", key=key + "_sel", on_select="rerun",
                           selection_mode="multi-row", column_config={"id": None,
+                                                                     "Fund status": st.column_config.TextColumn(help=HELD_HELP),
                                                                      "Price target": st.column_config.NumberColumn(format="%.2f")})
         sel = [int(shown.iloc[i]["id"]) for i in ev.selection.rows]
         ed = orig
     else:
-        ed = st.data_editor(shown, hide_index=True, width="stretch", key=key, disabled=["id", "Ticker", "Company"],
+        ed = st.data_editor(shown, hide_index=True, width="stretch", key=key, disabled=["id", "Ticker", "Company", "Fund status"],
                             column_config={
                                 "id": None,
+                                "Fund status": st.column_config.TextColumn(help=HELD_HELP),
                                 "Type": st.column_config.SelectboxColumn(options=["pitch", "revisit"], required=True),
                                 "Portfolio": st.column_config.SelectboxColumn(options=[""] + pfs),
                                 "Added?": st.column_config.SelectboxColumn(
