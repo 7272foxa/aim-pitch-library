@@ -1926,7 +1926,9 @@ def bulk_edit():
                           (r["added"] if r["added"] in ("Yes", "No") else "Unknown"),
                           "Recommendation": r["recommendation"] or "",
                           "Price target": r["price_target"], "Analysts": r["analysts"] or ""} for r in rows])
-    key = f"be_tbl_{q}_{f_pf}_{f_vote}_{f_kind}_{'|'.join(f_terms)}_{st.session_state.get('be_ver', 0)}"
+    ids_sig = hashlib.md5(",".join(str(r["id"]) for r in rows).encode()).hexdigest()[:8]
+    # The key changes whenever the rows shown change, so a selection made on an older table is never reused.
+    key = f"be_tbl_{q}_{f_pf}_{f_vote}_{f_kind}_{'|'.join(f_terms)}_{ids_sig}_{st.session_state.get('be_ver', 0)}"
     mode = st.segmented_control("Mode", ["Select rows, then set a field", "Edit cells one by one"],
                                 default="Select rows, then set a field", key="be_mode") or "Select rows, then set a field"
     shown = orig.drop(columns=["Select"])
@@ -1937,7 +1939,7 @@ def bulk_edit():
                           selection_mode="multi-row", column_config={"id": None,
                                                                      "Fund status": st.column_config.TextColumn(help=HELD_HELP),
                                                                      "Price target": st.column_config.NumberColumn(format="%.2f")})
-        sel = [int(shown.iloc[i]["id"]) for i in ev.selection.rows]
+        sel = [int(shown.iloc[i]["id"]) for i in ev.selection.rows if 0 <= i < len(shown)]
         ed = orig
     else:
         ed = st.data_editor(shown, hide_index=True, width="stretch", key=key, disabled=["id", "Ticker", "Company", "Fund status"],
