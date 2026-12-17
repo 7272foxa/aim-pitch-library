@@ -48,8 +48,9 @@ def add_files(pitch_id: int, files: list[tuple[str, bytes]]) -> list[str]:
         if Path(fname).suffix.lower() not in parsing.SUPPORTED:
             warnings.append(f"{fname}: skipped (only PDF, DOCX, XLSX, PPTX are supported)")
             continue
-        path = db.save_file(p["ticker"], pitch_id, f"{uuid.uuid4().hex[:6]}_{safe_name(fname)}", data)
         text, readable, note = parsing.extract_text(fname, data)
+        path = db.same_stored_file(fname, text) or db.save_file(
+            p["ticker"], pitch_id, f"{uuid.uuid4().hex[:6]}_{safe_name(fname)}", data)
         if note:
             warnings.append(f"{fname}: {note}")
         role = "revisit" if p["kind"] == "revisit" else parsing.guess_role(fname)

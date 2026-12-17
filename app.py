@@ -56,12 +56,12 @@ def _drop_stale_pitchlib() -> None:
 
 _drop_stale_pitchlib()
 try:
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec, trading, fixedincome  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, storage, ui, sec, trading, fixedincome  # noqa: E402
 except (KeyError, ImportError, AttributeError):  # half-reloaded after an update: start the library modules fresh
     import sys as _sys
     for _n in _pitchlib_modules():
         _sys.modules.pop(_n, None)
-    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, ui, sec, trading, fixedincome  # noqa: E402
+    from pitchlib import themes, trends, split, aifile, autofill, cloud, db, extract, ingest, market, perf, report, review, search, storage, ui, sec, trading, fixedincome  # noqa: E402
 import time as _time  # noqa: E402
 for _m in _pitchlib_modules().values():
     if getattr(_m, "_aim_loaded", None) is None:
@@ -2744,9 +2744,66 @@ def page_settings():
              "chatbot with the prompts on the **AI prompts** page (stored in the `prompts/` folder; edit them there).")
     st.subheader("Rebuild search index")
     if st.button("Rebuild"):
-        for p in db.rows("SELECT id FROM pitches"):
-            db.reindex(p["id"])
+        with db.deferred_push():   # one upload at the end, not one per pitch
+            for p in db.rows("SELECT id FROM pitches"):
+                db.reindex(p["id"])
         st.success("Done.")
+    storage_settings()
+
+
+def storage_settings() -> None:
+    st.subheader("Storage (Supabase)")
+    if not cloud.enabled():
+        st.caption("This copy of the app keeps everything in its local data folder, so there is nothing to clean up here.")
+        return
+    st.caption("The free Supabase plan allows 1 GB. Check first to see what takes the space; nothing is removed until "
+               "you press Clean up. Checking reads only file names and sizes, so it costs no download allowance.")
+    if st.button("Check storage", key="sto_check"):
+        with st.spinner("Listing the bucket…"):
+            try:
+                objs = storage.scan()
+            except cloud.CloudError as e:
+                st.error(str(e))
+                return
+            st.session_state.sto = {"objs": objs, "plan": storage.plan(objs), "db": storage.db_waste()}
+    data = st.session_state.get("sto")
+    if not data:
+        return
+    st.dataframe(pd.DataFrame(storage.usage(data["objs"])), hide_index=True,
+                 column_config={"MB": st.column_config.NumberColumn(format="%.1f MB")})
+    p, w = data["plan"], data["db"]
+    leftovers = sum(v for k, v in w.items() if k not in ("free_mb", "file_mb", "stocks with no pitches"))
+    st.markdown("**Clean up**")
+    b = st.checkbox(f"Old backups: {len(p['backups'])} ({p['backups_mb']} MB). Keeps the last 7 days and one a month "
+                    "for the last 3 months.", value=bool(p["backups"]), disabled=not p["backups"], key="sto_b")
+    o = st.checkbox(f"Files nothing in the library points to: {len(p['orphans'])} ({p['orphans_mb']} MB). Left behind by "
+                    "deleted or merged pitches.", value=bool(p["orphans"]), disabled=not p["orphans"], key="sto_o")
+    d = st.checkbox(f"Duplicate copies of the same file: {p['dups_n']} ({p['dups_mb']} MB). The pitches keep the file; "
+                    "they share one copy.", value=bool(p["dups"]), disabled=not p["dups"], key="sto_d")
+    r = st.checkbox(f"Saved KPI report PDFs: {len(p['reports'])} ({p['reports_mb']} MB). They are rebuilt from the saved "
+                    "report data when downloaded.", value=bool(p["reports"]), disabled=not p["reports"], key="sto_r")
+    c = st.checkbox(f"Compact the database ({w['file_mb']} MB now, about {w['free_mb']} MB of free space, "
+                    f"{leftovers} leftover rows of deleted pitches)", value=True, key="sto_c")
+    if p["orphans"]:
+        with st.expander(f"Which files count as unused ({len(p['orphans'])})"):
+            st.dataframe(pd.DataFrame({"File": p["orphans"]}), hide_index=True)
+    if st.button("Clean up", type="primary", key="sto_go", disabled=not (b or o or d or r or c)):
+        with st.spinner("Cleaning up…"):
+            try:
+                res = storage.apply(p, backups=b, orphans=o, dups=d, reports=r)
+                msg = f"Removed {res['deleted']} file(s)"
+                if res["repointed"]:
+                    msg += f"; {res['repointed']} document(s) now share one copy"
+                if c:
+                    before, after = storage.compact_db()
+                    msg += f"; database {before} MB → {after} MB"
+            except cloud.CloudError as e:
+                st.error(str(e))
+                return
+        db.log(who(), "storage clean-up", None, msg)
+        st.session_state.pop("sto", None)
+        st.success(msg + ". Press Check storage again to see the new totals. Supabase's usage page can take a "
+                   "while to catch up.")
 
 
 # ================================================================== TRENDS
@@ -3154,16 +3211,13 @@ def page_report():
 
 @st.cache_data(show_spinner="Building the PDF…", max_entries=20)
 def c_report_pdf(rid, path, pack_json, summary_json):
-    """Build (or fetch the saved copy of) a report PDF; the inputs are the cache key."""
+    """Build (or fetch an older saved copy of) a report PDF; the inputs are the cache key."""
     if path:
         data = db.read_file(path)
         if data:
             return data
-    pdf = report.build_pdf(json.loads(pack_json), json.loads(summary_json) if summary_json else None)
-    with db.deferred_push():
-        saved = db.save_file("reports", rid, f"AIM_KPI_report_{rid}.pdf", pdf)
-        db.execute("UPDATE reports SET path=? WHERE id=?", (saved, rid))
-    return pdf
+    # Not stored: the PDF is rebuilt from the saved report data (and cached here), which keeps Supabase storage small.
+    return report.build_pdf(json.loads(pack_json), json.loads(summary_json) if summary_json else None)
 
 
 # ================================================================== IPS REVIEW FLAGS

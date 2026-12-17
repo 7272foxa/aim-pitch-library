@@ -2,7 +2,7 @@
 
 How it works: the library database is a single SQLite file. On start the app downloads it from the
 'pitchlib' bucket; after every change it uploads it again, and once a day it also keeps a dated copy
-under backups/. Original pitch files are stored in the same bucket under files/.
+under backups/ (copied inside Supabase, so it costs no bandwidth). Original pitch files are stored in the same bucket under files/.
 
 Without the two settings (running on a laptop) everything stays in the local data folder, as before.
 Only the Python standard library is used, so the daily backup job can run it with no installs.
@@ -117,12 +117,59 @@ def delete(keys: list[str]) -> None:
 
 
 def list_keys(prefix: str) -> list[dict]:
-    body = json.dumps({"prefix": prefix, "limit": 1000, "offset": 0,
-                       "sortBy": {"column": "name", "order": "asc"}}).encode()
-    status, out = _req("POST", f"object/list/{BUCKET}", body, {"Content-Type": "application/json"})
-    if status != 200:
-        raise CloudError(f"Listing {prefix} failed ({status}): {out[:300]!r}")
-    return json.loads(out)
+    """Everything directly inside one folder (files and sub-folders; a sub-folder has no "id"), all pages."""
+    out_all: list[dict] = []
+    offset = 0
+    while True:
+        body = json.dumps({"prefix": prefix, "limit": 1000, "offset": offset,
+                           "sortBy": {"column": "name", "order": "asc"}}).encode()
+        status, out = _req("POST", f"object/list/{BUCKET}", body, {"Content-Type": "application/json"})
+        if status != 200:
+            raise CloudError(f"Listing {prefix} failed ({status}): {out[:300]!r}")
+        page = json.loads(out)
+        out_all.extend(page)
+        if len(page) < 1000:
+            return out_all
+        offset += 1000
+
+
+def list_all(prefix: str = "") -> list[dict]:
+    """Every file under a folder, recursively: [{"key", "size", "etag", "updated"}]. Only names and sizes travel,
+    so this costs next to nothing in download allowance. Sub-folders are listed a few at a time in parallel."""
+    from concurrent.futures import ThreadPoolExecutor
+    found: list[dict] = []
+    todo = [prefix.strip("/")]
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        while todo:
+            batch, todo = todo, []
+            for folder, entries in zip(batch, ex.map(list_keys, batch)):
+                for e in entries:
+                    name = e.get("name") or ""
+                    if not name or name == ".emptyFolderPlaceholder":
+                        continue
+                    key = f"{folder}/{name}" if folder else name
+                    if e.get("id") is None:          # a sub-folder
+                        todo.append(key)
+                        continue
+                    md = e.get("metadata") or {}
+                    found.append({"key": key, "size": int(md.get("size") or md.get("contentLength") or 0),
+                                  "etag": str(md.get("eTag") or "").strip('"'),
+                                  "updated": e.get("updated_at") or e.get("created_at") or ""})
+    return found
+
+
+def copy(src: str, dst: str) -> None:
+    """Copy an object inside the bucket on Supabase's side (nothing is downloaded or uploaded). Replaces dst."""
+    body = json.dumps({"bucketId": BUCKET, "sourceKey": src, "destinationKey": dst}).encode()
+    status, out = _req("POST", "object/copy", body, {"Content-Type": "application/json", "x-upsert": "true"})
+    if status in (200, 201):
+        return
+    if status in (400, 409) and b"exist" in out.lower():   # older servers don't overwrite on copy
+        delete([dst])
+        status, out = _req("POST", "object/copy", body, {"Content-Type": "application/json"})
+        if status in (200, 201):
+            return
+    raise CloudError(f"Copy of {src} to {dst} failed ({status}): {out[:300]!r}")
 
 
 # ---------------------------------------------------------------- the database file
@@ -150,8 +197,38 @@ def push_db(local_path) -> None:
         put(DB_KEY, data)
         today = dt.date.today().isoformat()
         if _last_backup != today:
-            put(f"backups/pitchlib-{today}.db.gz", data)
+            try:   # server-side copy: no second upload of the whole library
+                copy(DB_KEY, backup_key(today))
+            except CloudError:
+                put(backup_key(today), data)
             _last_backup = today
+
+
+def backup_key(day: str) -> str:
+    return f"backups/pitchlib-{day}.db.gz"
+
+
+def backup_date(key: str) -> dt.date | None:
+    name = key.rsplit("/", 1)[-1]
+    try:
+        return dt.date.fromisoformat(name.removeprefix("pitchlib-").removesuffix(".gz").removesuffix(".db"))
+    except ValueError:
+        return None
+
+
+def backups_to_drop(keys: list[str], today: dt.date, keep_days: int = 7, keep_months: int = 3) -> list[str]:
+    """Daily copies older than keep_days go, except one per month (the earliest of the month) for the last keep_months
+    months. Never drops the newest copy."""
+    dated = sorted((d, k) for k in keys if (d := backup_date(k)))
+    if not dated:
+        return []
+    newest = dated[-1][1]
+    first_of_month: dict[tuple[int, int], str] = {}
+    for d, k in dated:
+        first_of_month.setdefault((d.year, d.month), k)
+    month_keep = set(sorted(first_of_month.items())[-keep_months:]) if keep_months > 0 else set()
+    month_keys = {k for _, k in month_keep}
+    return [k for d, k in dated if (today - d).days > keep_days and k not in month_keys and k != newest]
 
 
 # ---------------------------------------------------------------- original files

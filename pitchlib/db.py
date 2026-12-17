@@ -601,7 +601,12 @@ def update_pitch(pitch_id: int, **fields) -> None:
 
 def delete_pitch(pitch_id: int) -> None:
     for d in documents(pitch_id):
-        delete_file(d["path"])
+        # Identical uploads share one stored file (see storage.py), so only remove it when nothing else uses it.
+        if not one("SELECT 1 FROM documents WHERE path=? AND pitch_id<>? LIMIT 1", (d["path"], pitch_id)):
+            delete_file(d["path"])
+    p = one("SELECT ticker FROM pitches WHERE id=?", (pitch_id,))
+    if p and cloud.enabled():  # the saved AI pitch file isn't a document row, so it used to be left behind
+        delete_file(cloud.to_path(cloud.file_key(p["ticker"], pitch_id, "ai_pitch_file.json")))
     with connect() as c:
         c.execute("DELETE FROM search_index WHERE pitch_id=?", (pitch_id,))
         c.execute("DELETE FROM kpis WHERE item_id IN (SELECT id FROM items WHERE pitch_id=?)", (pitch_id,))
@@ -672,6 +677,15 @@ def save_file(ticker: str, pitch_id, name: str, data: bytes) -> str:
     path = folder / name
     path.write_bytes(data)
     return str(path)
+
+
+def same_stored_file(filename: str, text: str | None) -> str | None:
+    """The stored path of an earlier upload of the same file (same name and the same extracted text), so a re-upload
+    reuses it instead of storing a second copy. Only for readable files with real text."""
+    if not text or len(text) < 200:
+        return None
+    r = one("SELECT path FROM documents WHERE filename=? AND text=? LIMIT 1", (filename, text))
+    return r["path"] if r else None
 
 
 def read_file(path: str) -> bytes | None:
